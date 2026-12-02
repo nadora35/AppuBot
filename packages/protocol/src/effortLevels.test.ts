@@ -12,7 +12,7 @@ describe('effort levels per agent and model', () => {
     expect(s.defaultId).toBe('medium');
     expect(s.resetId).toBe('default');
     expect(shownEffort('default', s)).toBe('medium');
-    expect(s.levels.map((l) => l.name)).toEqual(['Low', 'Medium', 'High', 'Extra high', 'Max']);
+    expect(s.levels.map((l) => l.name)).toEqual(['Low', 'Medium', 'High', 'Extra High', 'Max']);
   });
 
   it('knows the levels before the agent has said, per model (profiles and AppuBot AI too)', () => {
@@ -36,9 +36,9 @@ describe('effort levels per agent and model', () => {
     const s = effortSteps('grok', 'grok-4.6', [
       { id: 'xhigh', name: 'Extra High Effort' }, { id: 'high', name: 'High Effort' }, { id: 'medium', name: 'Medium Effort' }, { id: 'low', name: 'Low Effort' },
     ]);
-    expect(s.levels.map((l) => l.name)).toEqual(['Low', 'Medium', 'High', 'Extra high']);
+    expect(s.levels.map((l) => l.name)).toEqual(['Low', 'Medium', 'High', 'Extra High']);
     expect(s.defaultId).toBe('high');
-    expect(effortName('xhigh', 'Xhigh')).toBe('Extra high');
+    expect(effortName('xhigh', 'Xhigh')).toBe('Extra High');
     expect(effortName('thinking', 'Thinking')).toBe('Thinking');
   });
 

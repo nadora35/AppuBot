@@ -1351,7 +1351,7 @@ export const en = {
   'shared.effort.low': 'Low',
   'shared.effort.medium': 'Medium',
   'shared.effort.high': 'High',
-  'shared.effort.xhigh': 'Extra high',
+  'shared.effort.xhigh': 'Extra High',
   'shared.effort.max': 'Max',
   'shared.effort.ultra': 'Ultra',
   'shared.effort.default': 'Default',

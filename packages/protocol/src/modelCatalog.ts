@@ -32,6 +32,12 @@ export const CatalogModelSchema = z.object({
   isDefault: z.boolean().optional(),
   /** an older model its agent still offers */
   isLegacy: z.boolean().optional(),
+  /**
+   * The model's options that are rows of its agent's session, each choice with the id the model runs by at it
+   * (`contextWindow: { '200k': 'claude-opus-4-6', '1m': 'claude-opus-4-6[1m]' }`): a pick of one is a pick of that
+   * row, and the row a chat is on says which choice stands (`modelPick.ts`).
+   */
+  optionModelIds: z.record(z.string(), z.record(z.string(), z.string())).optional(),
 });
 export type CatalogModel = z.infer<typeof CatalogModelSchema>;
 

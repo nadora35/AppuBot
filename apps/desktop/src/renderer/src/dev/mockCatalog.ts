@@ -6,7 +6,7 @@
 import { agentModels, knownModels, type AgentCatalog, type Provider, type SessionModel } from '@appubot/protocol';
 import { MODES } from './mockIds';
 
-const lv = (...ids: string[]): SessionModel[] => ids.map((id) => ({ id, name: id === 'xhigh' ? 'Extra high' : id[0]!.toUpperCase() + id.slice(1) }));
+const lv = (...ids: string[]): SessionModel[] => ids.map((id) => ({ id, name: id === 'xhigh' ? 'Extra High' : id[0]!.toUpperCase() + id.slice(1) }));
 const CLAUDE_LEVELS = [{ id: 'default', name: 'Default' }, ...lv('low', 'medium', 'high', 'xhigh', 'max')];
 
 const MODELS: Record<string, Pick<AgentCatalog, 'models' | 'defaultModelId'> & { error?: string }> = {

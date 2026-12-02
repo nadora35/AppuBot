@@ -24,5 +24,6 @@ export * from './carry';
 export * from './effortLevels';
 export * from './modelCatalog';
 export * from './agentModels';
+export * from './openCodeModels';
 export * from './modelPick';
 export * from './model';

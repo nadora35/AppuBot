@@ -61,6 +61,8 @@ function BotModel({ bot }: { bot: Bot }) {
     if (n.effort !== undefined) patch.effort = n.effort;
     if (n.fast !== undefined) patch.fast = n.fast;
     if (n.option) patch.modelOptions = withModelOption(bot.modelOptions, n.option.id, n.option.value);
+    // a model comes with the options kept for it
+    if (n.modelOptions) patch.modelOptions = n.modelOptions;
     if (Object.keys(patch).length) void updateBot(bot, patch, { errorTitle: t('bots.saveFailed') });
   };
   return (

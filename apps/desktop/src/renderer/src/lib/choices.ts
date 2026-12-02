@@ -4,7 +4,7 @@
 // what the computer reports meanwhile (an older state's event, an agent's late config update) can't flip the picker
 // back. Only a refused request puts the picker back, with a small error.
 import { useSyncExternalStore } from 'react';
-import { withModelOption, type Bot, type Settings, type Thread } from '@appubot/protocol';
+import { withModelOption, type Bot, type ProviderOptionSelection, type Settings, type Thread } from '@appubot/protocol';
 import { ChoiceSync, type ChoiceChange } from '@appubot/chat-core';
 import { toastCallError } from './actions';
 import { rpc } from './gateway';
@@ -38,9 +38,21 @@ async function pick<R>(c: ChoiceChange<R>, errorTitle: string): Promise<R | unde
 
 const threadAnswer = (t: Thread) => ({ [threadKey(t.id)]: t });
 
-export function setThreadModel(thread: Thread, modelId: string): Promise<Thread | undefined> {
+/**
+ * `modelOptions`: the model's other options as kept for it (another model starts without the old one's, core's
+ * `setModel`): shown with the model, and sent one by one after it. One the model has no more is left out.
+ */
+export function setThreadModel(thread: Thread, modelId: string, modelOptions?: readonly ProviderOptionSelection[]): Promise<Thread | undefined> {
   const key = threadKey(thread.id);
-  return pick({ lane: key, slot: 'model', show: { [key]: { modelId } }, send: () => rpc('threads.setModel', { id: thread.id, modelId }), answered: threadAnswer }, t('app.error.switchModel'));
+  return pick({
+    lane: key, slot: 'model', show: { [key]: { modelId, ...(modelOptions ? { modelOptions: [...modelOptions] } : {}) } },
+    send: async () => {
+      let answer = await rpc('threads.setModel', { id: thread.id, modelId });
+      for (const option of modelOptions ?? []) answer = await rpc('threads.setOption', { id: thread.id, optionId: option.id, value: option.value }).catch(() => answer);
+      return answer;
+    },
+    answered: threadAnswer,
+  }, t('app.error.switchModel'));
 }
 
 /** The effort also becomes the bot's own (core's `threads.setEffort` does both). */
@@ -77,18 +89,25 @@ export function setThreadMode(thread: Thread, modeId: string): Promise<Thread | 
 }
 
 /**
- * The bot moves to another agent (its model, when one was picked there) and the chat continues on it (core's
- * `switchProvider`). Until the computer has the new agent's lists the picker reads that agent's own (empty thread lists).
+ * The bot moves to another agent (its model, when one was picked there, with what that model keeps: its level, speed
+ * and other options) and the chat continues on it (core's `switchProvider`). Until the computer has the new agent's
+ * lists the picker reads that agent's own (empty thread lists).
  */
-export async function switchThreadAgent(thread: Thread, bot: Bot, providerId: string, modelId: string, agentName: string): Promise<void> {
+export async function switchThreadAgent(thread: Thread, bot: Bot, providerId: string, modelId: string, agentName: string, kept: { effort?: string | undefined; fast?: boolean | undefined; modelOptions?: readonly ProviderOptionSelection[] | undefined } = {}): Promise<void> {
   const key = threadKey(thread.id);
+  const own = {
+    ...(kept.effort === undefined ? {} : { effort: kept.effort }),
+    ...(kept.fast === undefined ? {} : { fast: kept.fast }),
+    ...(kept.modelOptions === undefined ? {} : { modelOptions: [...kept.modelOptions] }),
+  };
+  const { effort: effortId, ...rest } = own;
   const updated = await pick({
     lane: key, slot: 'agent',
     show: {
-      [key]: { providerId, modelId, models: [], efforts: [] },
-      [botKey(bot.id)]: { providerId, ...(modelId ? { modelId } : {}) },
+      [key]: { providerId, modelId, models: [], efforts: [], ...(effortId === undefined ? {} : { effortId }), ...rest },
+      [botKey(bot.id)]: { providerId, ...(modelId ? { modelId } : {}), ...own },
     },
-    send: () => rpc('bots.update', { id: bot.id, patch: { providerId, ...(modelId ? { modelId } : {}) } }),
+    send: () => rpc('bots.update', { id: bot.id, patch: { providerId, ...(modelId ? { modelId } : {}), ...own } }),
     answered: (b) => ({ [botKey(b.id)]: b }),
   }, t('app.error.switchAgent', { name: agentName }));
   if (updated) setState((st) => ({ bots: upsertBy(st.bots, updated, byId) }));

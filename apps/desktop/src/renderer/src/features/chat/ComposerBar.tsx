@@ -38,18 +38,26 @@ export const ModePicker = memo(function ModePicker({ thread: reported, variant =
   );
 });
 
-/** Another agent's model: the bot moves there (after asking) and this chat continues on it (core's `switchProvider`). */
-function switchAgent(thread: Thread, providerId: string, modelId: string): void {
+/**
+ * Another agent's model: the bot moves there (after asking), with what that model keeps (its level, speed and other
+ * options), and this chat continues on it (core's `switchProvider`). Answers true once the person said yes; a
+ * question left alone never answers.
+ */
+function switchAgent(thread: Thread, providerId: string, modelId: string, kept: Pick<ModelPick, 'effort' | 'fast' | 'modelOptions'>): Promise<boolean> {
   const s = getState();
   const bot = s.bots.find((b) => b.id === thread.botId);
-  if (!bot) return;
+  if (!bot) return Promise.resolve(false);
   const agent = s.providers.find((p) => p.id === providerId)?.name ?? providerId;
-  confirm({
+  return new Promise((resolve) => confirm({
     title: t('chat.composer.switchTitle', { name: bot.name, agent }),
     body: t('chat.composer.switchBody', { agent }),
     confirmLabel: t('chat.composer.switch'),
-    onConfirm: () => switchThreadAgent(thread, bot, providerId, modelId, agent),
-  });
+    onConfirm: () => {
+      const done = switchThreadAgent(thread, bot, providerId, modelId, agent, kept);
+      resolve(true);
+      return done;
+    },
+  }));
 }
 
 /** The chat's agent, model and reasoning effort, right of the footer beside send; an effort also becomes the bot's own (`threads.setEffort`). */
@@ -65,9 +73,10 @@ export const ThreadModelPicker = memo(function ThreadModelPicker({ thread: repor
   // no lists from the thread yet (its agent hasn't started, or failed to): the agent's own (providers.choices), so the
   // picker stays, and a broken agent can still be switched away from
   const own = thread.models.length || thread.efforts.length;
-  const onChange = (n: ModelPick) => {
-    if (n.providerId && n.providerId !== thread.providerId) return switchAgent(thread, n.providerId, n.modelId ?? '');
-    if (n.modelId !== undefined && n.modelId !== thread.modelId) { void setThreadModel(thread, n.modelId); onModel?.(n.modelId); }
+  const onChange = (n: ModelPick): void | Promise<boolean> => {
+    if (n.providerId && n.providerId !== thread.providerId) return switchAgent(thread, n.providerId, n.modelId ?? '', { effort: n.effort, fast: n.fast, modelOptions: n.modelOptions });
+    // a model comes with the options kept for it
+    if (n.modelId !== undefined && n.modelId !== thread.modelId) { void setThreadModel(thread, n.modelId, n.modelOptions); onModel?.(n.modelId); }
     if (n.effort !== undefined && n.effort !== thread.effortId) void setThreadEffort(thread, n.effort);
     if (n.fast !== undefined && n.fast !== thread.fast) void setThreadFast(thread, n.fast);
     if (n.option) void setThreadOption(thread, n.option.id, n.option.value);

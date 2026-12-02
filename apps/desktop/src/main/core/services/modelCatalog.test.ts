@@ -2,11 +2,11 @@
  * Each agent's model catalog: a read opens one session, takes the model list and switches through the models to read
  * each one's own levels; running chats teach it too; what was read is kept on disk, its levels for that agent version.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Provider, SessionModel } from '@appubot/protocol';
+import type { AgentCatalog, Provider, SessionModel } from '@appubot/protocol';
 import type { SessionInfo } from '@appubot/agent-runtime';
 import type { CoreCtx } from '../context';
 import { ModelCatalog } from './modelCatalog';
@@ -15,9 +15,9 @@ const lv = (...ids: string[]): SessionModel[] => ids.map((id) => ({ id, name: id
 const LEVELS: Record<string, SessionModel[]> = { big: lv('low', 'medium', 'high', 'max'), small: [], mid: lv('low', 'high') };
 const MODELS = [{ id: 'big', name: 'Big' }, { id: 'small', name: 'Small' }, { id: 'mid', name: 'Mid' }];
 
-function setup(opts: { version?: string; failStart?: boolean; profiles?: string[]; failing?: string[]; threads?: unknown[]; noModels?: boolean; silent?: boolean; listed?: boolean } = {}) {
+function setup(opts: { version?: string; failStart?: boolean; profiles?: string[]; failing?: string[]; threads?: unknown[]; noModels?: boolean; silent?: boolean; listed?: boolean; agentId?: string; hang?: boolean; switchMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'appubot-catalog-'));
-  const provider = { id: 'agent', name: 'Agent', installed: true, enabled: true, version: opts.version ?? '1.0.0', authStatus: 'authenticated' } as Provider;
+  const provider = { id: opts.agentId ?? 'agent', name: 'Agent', installed: true, enabled: true, version: opts.version ?? '1.0.0', authStatus: 'authenticated' } as Provider;
   const providers = [provider, ...(opts.profiles ?? []).map((id) => ({ ...provider, id }))];
   const sessions = new Map<string, SessionInfo>();
   const calls = { starts: 0, switches: [] as string[], closed: 0 };
@@ -29,13 +29,16 @@ function setup(opts: { version?: string; failStart?: boolean; profiles?: string[
   const runtime = {
     async createSession({ providerId }: { providerId: string }) {
       calls.starts++;
+      // `hang`: an agent that never answers (only that a read began is looked at)
+      if (opts.hang) return new Promise<SessionInfo>(() => undefined);
       if (opts.failStart || opts.failing?.includes(providerId)) throw new Error('Agent: Authentication required');
       // `silent`: a session that starts before its agent has sent any options
       const s = opts.silent ? { ...info('s' + calls.starts, 'big'), efforts: [], effortsModelId: undefined, currentEffortId: undefined } as unknown as SessionInfo : info('s' + calls.starts, 'big');
       sessions.set(s.id, s);
       return s;
     },
-    async setModel(sid: string, modelId: string) { calls.switches.push(modelId); const s = info(sid, modelId); sessions.set(sid, s); return s; },
+    // `switchMs`: how long a switch takes, on a clock the test holds (`vi.useFakeTimers`)
+    async setModel(sid: string, modelId: string) { calls.switches.push(modelId); if (opts.switchMs) vi.advanceTimersByTime(opts.switchMs); const s = info(sid, modelId); sessions.set(sid, s); return s; },
     getSession: (sid: string) => sessions.get(sid),
     async closeSession() { calls.closed++; },
   };
@@ -49,7 +52,7 @@ function setup(opts: { version?: string; failStart?: boolean; profiles?: string[
 }
 
 const dirs: string[] = [];
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+afterEach(() => { vi.useRealTimers(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 describe('model catalog', () => {
   it("reads every model's own levels in one session, and keeps them for the next launch", async () => {
@@ -211,5 +214,37 @@ describe('model catalog', () => {
     // options read from another version of the agent are not this one's
     t.provider.version = '2.0.0';
     expect(options(new ModelCatalog(t.ctx), 'mid') ?? []).not.toContain('style');
+  });
+
+  it('tells the pickers each model\'s levels as they are read, not all at the end', async () => {
+    vi.useFakeTimers();
+    const t = setup({ switchMs: 500 });
+    dirs.push(t.dir);
+    await t.catalog.read('agent');
+    const told = t.events.filter(([name]) => name === 'providers.catalog').map(([, v]) => (v as AgentCatalog[])[0]!);
+    const known = (c: AgentCatalog) => c.models.filter((m) => m.efforts !== undefined).map((m) => m.id);
+    // as the read begins, after each model opened, and when it is done
+    expect(told.map((c) => c.refreshing)).toEqual([true, true, true, false]);
+    expect(known(told[1]!)).toEqual(['big', 'small']);
+    expect(known(told[2]!)).toEqual(['big', 'small', 'mid']);
+    expect(known(told[3]!)).toEqual(['big', 'small', 'mid']);
+  });
+
+  it("reads OpenCode again within the five minutes when its last read didn't get to every model's levels", () => {
+    vi.useFakeTimers();
+    const kept = (agentId: string, agoMs: number, levels: Record<string, unknown>) => {
+      const t = setup({ agentId, hang: true });
+      dirs.push(t.dir);
+      writeFileSync(join(t.dir, 'model-catalog.json'), JSON.stringify({ v: 1, agents: { [agentId]: { version: '1.0.0', checkedAt: Date.now() - agoMs, models: MODELS, modes: [], levels } } }));
+      t.catalog.get([agentId], 'stale');
+      return t.calls.starts;
+    };
+    const all = { big: { efforts: LEVELS.big }, small: { efforts: [] }, mid: { efforts: LEVELS.mid } };
+    const some = { big: { efforts: LEVELS.big } };
+    expect(kept('opencode', 90_000, some)).toBe(1);
+    // not at once, not when every model was read, and not an agent whose models say nothing when opened
+    expect(kept('opencode', 30_000, some)).toBe(0);
+    expect(kept('opencode', 90_000, all)).toBe(0);
+    expect(kept('agent', 90_000, some)).toBe(0);
   });
 });

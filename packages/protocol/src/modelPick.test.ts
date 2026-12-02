@@ -10,7 +10,7 @@ describe("a pick over a model's options", () => {
       .toEqual([{ id: 'effort', value: 'high' }, { id: 'fastMode', value: true }, { id: 'ultracode', value: true }]);
     // Haiku 4.5 has no levels and no fast mode: only its Thinking switch
     expect(pickSelections(options('claude-haiku-4-5'), { effort: 'high', fast: true, modelOptions: [{ id: 'thinking', value: false }] })).toEqual([{ id: 'thinking', value: false }]);
-    // a level the model lacks (Opus 4.5 stops at Max without Extra high) is left to its default
+    // a level the model lacks (Opus 4.5 stops at Max without Extra High) is left to its default
     expect(pickSelections(options('claude-opus-4-5'), { effort: 'xhigh' })).toEqual([]);
     expect(pickSelections(null, { effort: 'high', fast: true })).toEqual([]);
   });

@@ -38,6 +38,10 @@ const DISCOVERY_BATCH_MS = 30_000;
 const RESTORE_MS = 5000;
 /** how long a model switch may take to bring that model's levels when its answer didn't carry them */
 const SWITCH_SETTLE_MS = 1500;
+/** how soon an agent is read again when its last read didn't get to every model's levels */
+const UNREAD_RETRY_MS = 60_000;
+/** how often the pickers hear of the models read so far while a read goes on */
+const PROGRESS_MS = 400;
 
 interface Levels { efforts: SessionModel[]; defaultEffort?: string }
 interface Kept {
@@ -216,7 +220,10 @@ export class ModelCatalog {
     if (!p?.installed || !p.enabled || p.authStatus === 'not_installed') return false;
     if (refresh === 'force') return true;
     const k = this.store()[p.id];
-    return !k || !k.models.length || k.version !== (p.version ?? null) || Date.now() - k.checkedAt >= CATALOG_STALE_MS;
+    if (!k || !k.models.length || k.version !== (p.version ?? null)) return true;
+    const age = Date.now() - k.checkedAt;
+    // OpenCode says a model's levels only once the model is opened: a read that didn't get to every model goes on sooner
+    return age >= CATALOG_STALE_MS || (providerBase(p.id) === 'opencode' && age >= UNREAD_RETRY_MS && k.models.some((m) => !k.levels[m.id]));
   }
 
   /** The agent's models as its catalog has them, from what was read (`agentModels`). */
@@ -328,6 +335,7 @@ export class ModelCatalog {
     const learned = !hasOwnCatalog(info.providerId) && info.optionDescriptors?.length ? this.learnedOf(info.providerId).get() : undefined;
     const todo = info.models.map((m) => m.id).filter((m) => (!levels[m] || (learned && !learned.has(m))) && m !== info.currentModelId && !inCatalog(m));
     let switched = false;
+    let progressAt = Date.now();
     try {
       for (let i = 0; i < todo.length; i += DISCOVERY_BATCH) {
         const until = Date.now() + DISCOVERY_BATCH_MS;
@@ -341,6 +349,11 @@ export class ModelCatalog {
           if (read) levels[modelId] = { efforts: read.efforts, ...(known ? { defaultEffort: known } : {}) };
           // a model that states nothing is kept as such, so it isn't opened again on the next read
           if (learned && !this.learnOptions({ ...(read ?? now), currentModelId: modelId }, 'discovered')) this.learnedOf(info.providerId).learn(modelId, [], 'discovered');
+          // an open picker shows each model's levels as they are read, not all at the end
+          if (Date.now() - progressAt >= PROGRESS_MS) {
+            progressAt = Date.now();
+            this.ctx.bus.emit('providers.catalog', this.get([info.providerId]));
+          }
         }
       }
     } finally {

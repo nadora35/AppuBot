@@ -4,7 +4,7 @@
  * Once an agent has reported a model's levels (the ACP option of category `thought_level`), those are the stops, put in
  * order from least to most and given the same names on every agent. Before that (a new chat, Settings, the bot editor,
  * a model picked while the agent isn't running) the levels below stand in for the agents whose levels are known, so the
- * slider is right before the agent starts. A model with no levels gets none (`EffortFooter`'s "Set by the model").
+ * slider is right before the agent starts. A model with no levels gets none (the picker says "No effort levels").
  *
  * Claude Code and OpenCode also offer a `default` level: no level of AppuBot's, the agent's own per-model setting (Claude
  * Code runs it at Medium unless its own settings say otherwise). Where the model's default is known it isn't a stop of
@@ -21,7 +21,7 @@ export const AGENT_DEFAULT_EFFORT = 'default';
 /** the levels every agent shares, least to most */
 const ORDER = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const NAMES: Record<string, string> = {
-  none: 'None', off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', default: 'Default',
+  none: 'None', off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max', ultra: 'Ultra', default: 'Default',
 };
 
 /** A level's name: the shared one for the shared levels (Codex's "Xhigh" and Grok's "High Effort" alike), else the agent's own. */

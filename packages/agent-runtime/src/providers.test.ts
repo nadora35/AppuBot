@@ -119,7 +119,7 @@ describe('providerSessionMeta: Claude Code model catalog', () => {
     expect(CLAUDE_MODEL_CATALOG.map((r) => r.label)).toContain('Fable 5');
   });
 
-  it('gives AppuBot AI (the launch bonus) only the Sonnet and Haiku rows', () => {
+  it('gives AppuBot AI (the launch bonus) only the Sonnet and Haiku rows, none for a wider context window', () => {
     const rows = (providerSessionMeta({ ...claude, id: APPUBOT_AI_PROVIDER_ID }) as { claudeCode: { options: { settings: { modelPicker: { options: { model: string }[] } } } } }).claudeCode.options.settings.modelPicker.options;
     expect(rows.map((r) => r.model)).toEqual(['claude-sonnet-5', 'claude-sonnet-4-6', 'claude-haiku-4-5']);
   });

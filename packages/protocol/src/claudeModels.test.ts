@@ -33,11 +33,24 @@ test("an alias Claude Code names by its family alone takes the model its descrip
   assert.deepEqual(tidyModels(reported).map((m) => `${m.id}=${m.name}`), ['opus=Opus', 'sonnet=Sonnet 5.5', 'claude-sonnet-5=Sonnet 5', 'haiku=Haiku 5.5']);
 });
 
-test("the catalog runs from Fable 5.1 down to Haiku 4.5", () => {
+test("the catalog runs from Fable 5.1 down to Haiku 4.5, a model with two context windows a row for each", () => {
   assert.deepEqual(CLAUDE_MODEL_CATALOG.map((r) => r.model), [
     'claude-fable-5-1', 'claude-fable-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7',
-    'claude-opus-4-6', 'claude-opus-4-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-haiku-4-5',
+    'claude-opus-4-6', 'claude-opus-4-6[1m]', 'claude-opus-4-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-sonnet-4-6[1m]', 'claude-haiku-4-5',
   ]);
+});
+
+test('a row for a wider context window sorts after the model\'s own', () => {
+  const reported = [
+    { id: 'default', name: 'Default' },
+    { id: 'sonnet', name: 'Sonnet 5.5' },
+    { id: 'claude-sonnet-4-6[1m]', name: 'Sonnet 4.6 (1M)' },
+    { id: 'claude-opus-4-6', name: 'Opus 4.6' },
+    { id: 'claude-opus-4-6[1m]', name: 'Opus 4.6 (1M)' },
+    { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6' },
+    { id: 'claude-fable-5-2[1m]', name: 'Fable 5.2' },
+  ];
+  assert.deepEqual(tidyModels(reported).map((m) => m.id), ['default', 'claude-fable-5-2[1m]', 'claude-opus-4-6', 'claude-opus-4-6[1m]', 'sonnet', 'claude-sonnet-4-6', 'claude-sonnet-4-6[1m]']);
 });
 
 describe('modelDisplayName', () => {

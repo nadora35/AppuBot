@@ -5,22 +5,35 @@
  * greyed and says why), the models with a search across every agent (⌘1…⌘9 pick the first nine, ☆ keeps one in the
  * favourites, ⌘⇧↑/↓ move between agents, ⟳ reads the agent's models again; an agent's older models fold under "Show
  * more") and the chosen model's options: its effort levels with the default marked, then its other choices and its
- * switches (Thinking, Fast mode). The options are always the chosen model's: pointing at another model or opening
- * another agent changes nothing until a model is picked. Models and options are each agent's own, from its catalog
- * (useChoices.ts); which rows show, their order, the search, what the trigger says and what a change of an option
- * writes are chat-core's `model/`. Picking a model keeps the panel open on its options when it has any.
+ * switches (Thinking); its speed and Ultracode sit in a footer under the three. The options are always the chosen
+ * model's: pointing at another model or opening another agent changes nothing until a model is picked. Models and
+ * options are each agent's own, from its catalog (useChoices.ts); which rows show, their order, the search, what the
+ * trigger says and what a change of an option writes are chat-core's `model/`.
+ *
+ * A pick never closes the panel (Esc or a click outside does): a picked model's levels take the focus when it has
+ * any, and a model with none says so. Each model keeps its own options: the level, speed, switches and context window
+ * last picked for it come back when the model is picked again, and a model nothing was picked for starts on its
+ * defaults.
+ *
+ * The keys: the search has the focus as the panel opens, with the chosen model highlighted where the list shows it.
+ * ↑/↓ move the highlight round the list, Home/End take it to an end and Enter picks the highlighted row (a fold opens
+ * or closes). → at the end of the search goes to the options, picking a highlighted model first; ← in an empty search
+ * goes to the rail, where ↑/↓ move along the agents, Enter or Space opens one and → comes back. The pointer moves the
+ * highlight to the row it is over. Tab goes through the rail, the search, each model's ☆ and the options, and past
+ * either end of the panel to the trigger or to what follows it; the panel closes once the focus is on another part of
+ * the page.
  */
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentCatalog, Provider, ProviderOptionDescriptor, ProviderOptionSelection, ServerProviderModel } from '@appubot/protocol';
-import { FAST_MODE_OPTION_IDS, ProviderInstanceId, catalogCapabilities, catalogProviderModels, fastModeSwitch, findProviderModel, modelDisplayName, offeredModels, pickSelections, reasoningSelect } from '@appubot/protocol';
+import type { AgentCatalog, CatalogModel, Provider, ProviderOptionDescriptor, ProviderOptionSelection, ServerProviderModel } from '@appubot/protocol';
+import { AGENT_DEFAULT_EFFORT, DEFAULT_VARIANT_CHOICE_ID, FAST_MODE_OPTION_IDS, ProviderInstanceId, catalogCapabilities, catalogProviderModels, claudeCatalogHasModel, fastModeSwitch, findProviderModel, modelDisplayName, offeredModels, optionRowId, pickSelections, providerBase, reasoningSelect, rowSelections, startRowId, withModelOption } from '@appubot/protocol';
 import {
   DEFAULT_MODEL_PICKER_SETTINGS, adjacentModelPickerProvider, agentInstanceEntries, buildModelPickerList, columnControls, describeComposerEffort, describeModelPickerSidebarItem,
   effortText, getAppModelOptionsForInstance, getDisplayModelName, getTraitsSelection, getTriggerDisplayModelName, giftModelName, resolveModelPickerInitialState,
   selectableProviderOptionChoices, splitSpeed, toggleModelPickerSection, modelRowLimits, planLine, limitsForModel, modelLimitText, providerInitials, providerLogin, providerMark, formatTokens,
   type MessageResolver, type ModelLimits, type ModelPickerInput, type ModelPickerRow, type ModelPickerTab, type ModelPickerViewState, type TraitsSelectionInput,
 } from '@appubot/chat-core';
-import { Check, ChevronDown, ChevronRight, RefreshCw, Search, Star, Zap } from '../../components/ui/icons';
+import { Check, ChevronDown, ChevronRight, RefreshCw, Search, Star, Workflow, Zap } from '../../components/ui/icons';
 import { FIELD_CLASS, Icon, Popover, ROW_ON, ROW_PRESS, Skeleton, Spinner, cn } from '../../components/ui';
 import { shortcut } from '../../lib/platform';
 import { useStore } from '../../lib/store';
@@ -29,6 +42,7 @@ import { refreshCatalog } from './useChoices';
 import { t, useT } from '../../lib/i18n';
 import { ModelLimitBadge, ModelLimitsCard, PlanLineRow, TONE_TEXT } from './LimitMeter';
 import { refreshLimits, useNow } from './useLimits';
+import { rememberPick, rememberedPick, type KeptPick } from './modelPicks';
 
 type Option = { id: string; name: string; description?: string };
 type SelectDescriptor = Extract<ProviderOptionDescriptor, { type: 'select' }>;
@@ -37,6 +51,8 @@ export interface ModelPick {
   providerId?: string; modelId?: string; effort?: string; fast?: boolean;
   /** one of the model's other options (a switch such as Thinking, a choice of its own) */
   option?: { id: string; value: string | boolean };
+  /** with a model: its other options as kept for it, all of them (none: the model's defaults) */
+  modelOptions?: ProviderOptionSelection[];
 }
 
 /* ---------- agents ---------- */
@@ -129,7 +145,6 @@ function useFavorites(): string[] {
   return useSyncExternalStore((f) => { favSubs.add(f); return () => favSubs.delete(f); }, () => favs);
 }
 
-
 /* ---------- the options column ---------- */
 
 const COLUMN_ROW = cn(
@@ -200,8 +215,9 @@ function ChoiceRow({ label, description, selected, tabStop, isDefault, onPick }:
   );
 }
 
-/** A two-state option, switched in place. */
-function SwitchRow({ label, on, onToggle, tabStop, title, icon }: { label: string; on: boolean; onToggle: (next: boolean) => void; tabStop: boolean; title?: string | undefined; icon?: ReactNode }) {
+/** A two-state option, switched in place: its name over On or Off. */
+function SwitchRow({ label, on, onToggle, tabStop, title }: { label: string; on: boolean; onToggle: (next: boolean) => void; tabStop: boolean; title?: string | undefined }) {
+  const tr = useT();
   return (
     <button
       type="button"
@@ -213,10 +229,12 @@ function SwitchRow({ label, on, onToggle, tabStop, title, icon }: { label: strin
       tabIndex={tabStop ? 0 : -1}
       title={title}
       onClick={() => onToggle(!on)}
-      className={COLUMN_ROW}
+      className={cn(COLUMN_ROW, 'h-auto py-1')}
     >
-      {icon}
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-note text-muted">{label}</span>
+        <span className="truncate">{on ? tr('shared.form.on') : tr('shared.form.off')}</span>
+      </span>
       <span aria-hidden className={cn('relative inline-flex h-4 w-7 shrink-0 rounded-full transition-colors', on ? 'bg-accent' : 'bg-[color-mix(in_srgb,var(--ab-fg)_18%,transparent)]')}>
         <span className={cn('absolute top-0.5 size-3 rounded-full bg-white shadow-sm transition-[inset-inline-start]', on ? 'start-[14px]' : 'start-0.5')} />
       </span>
@@ -225,17 +243,29 @@ function SwitchRow({ label, on, onToggle, tabStop, title, icon }: { label: strin
 }
 
 /**
- * A choice besides the effort (an agent's own option): its name over the one in use, the rest unfolding under it, so
- * any number of them leaves the levels where they are.
+ * A choice besides the effort (a context window, an agent's own option): its name over the one in use, the rest
+ * unfolding under it, so any number of them leaves the levels where they are. A pick folds it again; → opens it from
+ * the keyboard and ← closes it.
  */
 function ChoiceGroupRow({ descriptor, value, tabStop, onPick }: { descriptor: SelectDescriptor; value: string; tabStop: boolean; onPick: (id: string) => void }) {
   const tr = useT();
   const [open, setOpen] = useState(false);
+  const row = useRef<HTMLButtonElement>(null);
+  const group = useRef<HTMLDivElement>(null);
+  /** opened from the keyboard: the choice in use takes the focus */
+  const focusChoice = useRef(false);
+  useEffect(() => {
+    if (!open || !focusChoice.current) return;
+    focusChoice.current = false;
+    (group.current?.querySelector<HTMLElement>('[aria-checked="true"]') ?? group.current?.querySelector<HTMLElement>('[role="radio"]'))?.focus();
+  }, [open]);
+  const fold = () => { setOpen(false); row.current?.focus(); };
   const choices = selectableProviderOptionChoices(descriptor);
   const current = choices.find((c) => c.id === value)?.label ?? '';
   return (
     <>
       <button
+        ref={row}
         type="button"
         aria-expanded={open}
         aria-label={`${descriptor.label}: ${current}`}
@@ -244,6 +274,13 @@ function ChoiceGroupRow({ descriptor, value, tabStop, onPick }: { descriptor: Se
         tabIndex={tabStop ? 0 : -1}
         title={descriptor.description}
         onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowRight' || e.altKey || e.ctrlKey || e.metaKey) return;
+          e.preventDefault();
+          e.stopPropagation();
+          focusChoice.current = true;
+          setOpen(true);
+        }}
         className={cn(COLUMN_ROW, 'h-auto py-1')}
       >
         <span className="flex min-w-0 flex-1 flex-col">
@@ -253,9 +290,20 @@ function ChoiceGroupRow({ descriptor, value, tabStop, onPick }: { descriptor: Se
         <Icon icon={open ? ChevronDown : ChevronRight} size={13} className="-me-0.5 shrink-0 text-muted" />
       </button>
       {open ? (
-        <div role="radiogroup" aria-label={descriptor.label} className="ms-2 flex shrink-0 flex-col gap-0.5 border-s border-[color-mix(in_srgb,var(--ab-fg)_8%,transparent)] ps-1">
+        <div
+          ref={group}
+          role="radiogroup"
+          aria-label={descriptor.label}
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowLeft' || e.altKey || e.ctrlKey || e.metaKey) return;
+            e.preventDefault();
+            e.stopPropagation();
+            fold();
+          }}
+          className="ms-2 flex shrink-0 flex-col gap-0.5 border-s border-[color-mix(in_srgb,var(--ab-fg)_8%,transparent)] ps-1"
+        >
           {choices.map((c) => (
-            <button key={c.id} type="button" role="radio" aria-checked={c.id === value} data-effort-row tabIndex={-1} title={c.description} onClick={() => { if (c.id !== value) onPick(c.id); }} className={cn(COLUMN_ROW, c.id === value && 'font-medium')}>
+            <button key={c.id} type="button" role="radio" aria-checked={c.id === value} data-effort-row data-effort-choice={c.label} tabIndex={-1} title={c.description} onClick={() => { if (c.id !== value) onPick(c.id); fold(); }} className={cn(COLUMN_ROW, c.id === value && 'font-medium')}>
               <span className="min-w-0 flex-1 truncate">{c.label}</span>
               {c.id === value ? <Icon icon={Check} size={14} className="text-accent" /> : c.isDefault ? <span className="shrink-0 text-note text-muted">{tr('agents.model.default')}</span> : null}
             </button>
@@ -267,14 +315,15 @@ function ChoiceGroupRow({ descriptor, value, tabStop, onPick }: { descriptor: Se
 }
 
 /**
- * The chosen model's options. Its effort first, one row per level in the model's own order, the one in use checked
- * and its default marked (a picked level the model doesn't offer shows on its default, which is what the agent runs);
- * a model whose only say over its reasoning is Thinking gets On and Off there. Then its other options, one row each,
- * and at the foot its speed (a choice of tiers, or fast mode's switch) and Ultracode. A model with nothing to choose
- * says so in one line. What a pick writes is worked out by `getTraitsSelection`; `onSelect` and `onToggle` get the
- * picks that apply.
+ * The chosen model's options. Its effort first, under the heading that names it: one row per level in the model's own
+ * order, the one picked checked and the model's default marked. Where a model can't say what it runs at until a level
+ * is picked for it (OpenCode's), none is checked until then. A model whose only say over its reasoning is Thinking
+ * gets On and Off there. Then its other options, one row each. A model with nothing to choose says so in one line,
+ * and one whose options are still being read says that instead. What a pick writes is worked out by
+ * `getTraitsSelection`; `onSelect` and `onToggle` get the picks that apply. Its speed and Ultracode are the
+ * footer's (`OptionsFooter`).
  */
-export function OptionsColumn({ traits, onSelect, onToggle, modelName, onLeave }: {
+export function OptionsColumn({ traits, onSelect, onToggle, modelName, onLeave, reading }: {
   /** the chosen model's options and what is picked of them; null: no model is chosen (a group's "no pick"), and the column stays empty */
   traits: TraitsSelectionInput | null;
   onSelect: (descriptor: SelectDescriptor, value: string) => void;
@@ -283,18 +332,19 @@ export function OptionsColumn({ traits, onSelect, onToggle, modelName, onLeave }
   modelName?: string;
   /** ← from the column (back to the models) */
   onLeave?: () => void;
+  /** the model's options are being read from its agent, and nothing is known of them yet */
+  reading?: boolean;
 }) {
   const tr = useT();
   const resolve = useMessages();
   const selection = traits ? getTraitsSelection(traits, resolve) : null;
   const controls = selection ? columnControls(selection.selectDescriptors, selection.booleanDescriptors) : null;
-  const speed = selection && !selection.modelIsUnavailable ? splitSpeed(selection.selectDescriptors, selection.booleanDescriptors) : null;
   const effort = controls?.effort ?? null;
   const others = controls?.others ?? [];
-  const reasoning = reasoningSelect(selection?.descriptors);
+  // the option's own name ("Reasoning", an agent's own), "Options" over a model that has only other choices
   const heading = !effort ? (others.length ? tr('onboarding.mac.options') : tr('agents.model.effort'))
-    : effort.descriptor.id === reasoning?.id ? tr('agents.model.effort')
-      : effort.descriptor.id === 'thinking' ? tr('shared.tool.thinking') : effort.descriptor.label;
+    : effort.descriptor.id === 'thinking' ? tr('shared.tool.thinking')
+      : effort.descriptor.label === 'Reasoning' ? tr('agents.model.reasoning') : effort.descriptor.label;
   const pickSelect = (descriptor: SelectDescriptor, value: string) => { if (selection?.changeSelect(descriptor, value)) onSelect(descriptor, value); };
   const pickToggle = (descriptor: BooleanDescriptor, value: boolean) => { if (selection) onToggle(descriptor, value); };
   // the column's one tab stop goes to the effort when there is one, else to the first row under it
@@ -313,7 +363,7 @@ export function OptionsColumn({ traits, onSelect, onToggle, modelName, onLeave }
     >
       <div className="shrink-0 px-3 pt-2">
         <div className="flex h-8 items-center gap-2 border-b border-[color-mix(in_srgb,var(--ab-fg)_8%,transparent)] text-ui">
-          <span className="shrink-0 text-muted">{heading}</span>
+          <span data-effort-heading className="shrink-0 text-muted">{heading}</span>
           {modelName ? <span className="ms-auto min-w-0 truncate text-note text-muted">{modelName}</span> : null}
         </div>
       </div>
@@ -333,10 +383,10 @@ export function OptionsColumn({ traits, onSelect, onToggle, modelName, onLeave }
               const descriptor = effort.descriptor;
               const value = selection.selectValue(descriptor);
               const choices = selectableProviderOptionChoices(descriptor);
-              // a level typed into the prompt is one the column doesn't offer: the first row then holds the tab stop
+              // no level is checked (none picked yet, or one typed into the prompt): the first row then holds the tab stop
               const shown = choices.some((c) => c.id === value);
               return (
-                <div role="radiogroup" aria-label={descriptor.id === reasoning?.id ? tr('agents.model.effortLabel') : descriptor.label} className="flex shrink-0 flex-col gap-0.5">
+                <div role="radiogroup" aria-label={heading} className="flex shrink-0 flex-col gap-0.5">
                   {choices.map((c, i) => (
                     <ChoiceRow key={c.id} label={c.label} description={c.description} selected={c.id === value} tabStop={shown ? c.id === value : i === 0} isDefault={c.isDefault} onPick={() => pickSelect(descriptor, c.id)} />
                   ))}
@@ -349,8 +399,10 @@ export function OptionsColumn({ traits, onSelect, onToggle, modelName, onLeave }
                   return <ChoiceRow key={String(value)} label={value ? tr('shared.form.on') : tr('shared.form.off')} selected={on} tabStop={on} onPick={() => pickToggle(effort.descriptor, value)} />;
                 })}
               </div>
-            ) : others.length ? null : (
-              <div className="flex h-8 shrink-0 items-center px-2.5 text-ui text-muted">{tr('agents.model.effortFixed')}</div>
+            ) : others.length ? null : reading ? (
+              <div data-effort-reading className="shrink-0"><Skeleton rows={[34, 46, 30]} icon={false} className="px-0.5" /></div>
+            ) : (
+              <div data-effort-none className="flex h-8 shrink-0 items-center px-2.5 text-ui text-muted">{tr('agents.model.noLevels')}</div>
             )}
             {others.length ? (
               <div className={cn('flex shrink-0 flex-col gap-0.5', effort && 'mt-1 border-t border-[color-mix(in_srgb,var(--ab-fg)_8%,transparent)] pt-1')}>
@@ -368,58 +420,68 @@ export function OptionsColumn({ traits, onSelect, onToggle, modelName, onLeave }
                 )))}
               </div>
             ) : null}
-            {speed?.speedSelect || speed?.fastToggle || speed?.ultracodeToggle ? (
-              <div className="mt-1 flex shrink-0 flex-col gap-0.5">
-                {speed.speedSelect ? (() => {
-                  const descriptor = speed.speedSelect;
-                  const value = selection.selectValue(descriptor);
-                  return (
-                    <div role="radiogroup" aria-label={descriptor.label} className="mx-1 mb-0.5 flex shrink-0 rounded-control-sm bg-[color-mix(in_srgb,var(--ab-fg)_6%,transparent)] p-0.5">
-                      {selectableProviderOptionChoices(descriptor).map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={c.id === value}
-                          data-effort-row
-                          data-effort-option={c.label}
-                          tabIndex={-1}
-                          title={c.description}
-                          onClick={() => { if (c.id !== value) pickSelect(descriptor, c.id); }}
-                          className={cn(
-                            'ab-pill flex h-6 min-w-0 flex-1 items-center justify-center gap-1 rounded-[6px] px-1.5 text-note outline-none focus-visible:shadow-[0_0_0_2px_var(--ab-ring)]',
-                            c.id === value ? 'bg-[var(--ab-popover)] font-medium text-fg shadow-[0_0_0_1px_color-mix(in_srgb,var(--ab-fg)_10%,transparent)]' : 'text-muted hover:text-fg',
-                          )}
-                        >
-                          <span className="truncate">{c.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  );
-                })() : speed.fastToggle ? (
-                  <SwitchRow
-                    label={tr('agents.model.fast')}
-                    on={speed.fastToggle.currentValue === true}
-                    onToggle={(next) => pickToggle(speed.fastToggle!, next)}
-                    tabStop={takeStop()}
-                    title={speed.fastToggle.currentValue === true ? tr('agents.model.fastOn') : tr('agents.model.fastOff')}
-                    icon={<Icon icon={Zap} size={13} className={speed.fastToggle.currentValue === true ? 'text-accent [&_path]:fill-current' : 'text-muted'} />}
-                  />
-                ) : null}
-                {speed.ultracodeToggle ? (
-                  <SwitchRow
-                    label={speed.ultracodeToggle.label}
-                    on={speed.ultracodeToggle.currentValue === true}
-                    onToggle={(next) => pickToggle(speed.ultracodeToggle!, next)}
-                    tabStop={takeStop()}
-                    title={speed.ultracodeToggle.description}
-                  />
-                ) : null}
-              </div>
-            ) : null}
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+const FOOT_GROUP = 'flex shrink-0 rounded-control-sm bg-[color-mix(in_srgb,var(--ab-fg)_6%,transparent)] p-0.5';
+const FOOT_SEGMENT = 'ab-pill flex h-6 min-w-0 items-center justify-center gap-1 rounded-[6px] px-2 text-note outline-none focus-visible:shadow-[0_0_0_2px_var(--ab-ring)]';
+const FOOT_ON = 'bg-[var(--ab-popover)] font-medium text-fg shadow-[0_0_0_1px_color-mix(in_srgb,var(--ab-fg)_10%,transparent)]';
+const FOOT_OFF = 'text-muted hover:text-fg';
+
+/**
+ * The picker's footer, under its three columns: the chosen model's speed (its tiers, or Standard and Fast) and
+ * Ultracode, each one click away. A model with neither has no footer.
+ */
+export function OptionsFooter({ traits, onSelect, onToggle }: {
+  traits: TraitsSelectionInput | null;
+  onSelect: (descriptor: SelectDescriptor, value: string) => void;
+  onToggle: (descriptor: BooleanDescriptor, value: boolean) => void;
+}) {
+  const tr = useT();
+  const resolve = useMessages();
+  const selection = traits ? getTraitsSelection(traits, resolve) : null;
+  if (!selection || selection.modelIsUnavailable) return null;
+  const { speedSelect, fastToggle, ultracodeToggle } = splitSpeed(selection.selectDescriptors, selection.booleanDescriptors);
+  if (!speedSelect && !fastToggle && !ultracodeToggle) return null;
+  const fastOn = fastToggle?.currentValue === true;
+  const ultraOn = ultracodeToggle?.currentValue === true;
+  const bolt = <Icon icon={Zap} size={12} className="shrink-0 [&_path]:fill-current" />;
+  return (
+    <div data-model-picker-footer className="hairline-t flex shrink-0 flex-wrap items-center gap-2 bg-[color-mix(in_srgb,var(--ab-fg)_2.5%,transparent)] px-3 py-1.5">
+      {speedSelect ? (
+        <div role="radiogroup" aria-label={speedSelect.label} className={FOOT_GROUP}>
+          {selectableProviderOptionChoices(speedSelect).map((c) => {
+            const on = c.id === selection.selectValue(speedSelect);
+            return (
+              <button key={c.id} type="button" role="radio" aria-checked={on} data-speed={c.label} title={c.description} onClick={() => { if (!on && selection.changeSelect(speedSelect, c.id)) onSelect(speedSelect, c.id); }} className={cn(FOOT_SEGMENT, on ? FOOT_ON : FOOT_OFF)}>
+                {c.label === 'Fast' || c.label === 'Ultrafast' ? bolt : null}
+                <span className="truncate">{c.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : fastToggle ? (
+        <div role="radiogroup" aria-label={tr('agents.model.fast')} className={FOOT_GROUP}>
+          {([false, true] as const).map((value) => (
+            <button key={String(value)} type="button" role="radio" aria-checked={fastOn === value} data-speed={value ? 'Fast' : 'Standard'} onClick={() => { if (fastOn !== value) onToggle(fastToggle, value); }} className={cn(FOOT_SEGMENT, fastOn === value ? FOOT_ON : FOOT_OFF)}>
+              {value ? bolt : null}
+              <span className="truncate">{value ? tr('agents.model.fastShort') : tr('agents.model.standard')}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {ultracodeToggle ? (
+        <div className={FOOT_GROUP}>
+          <button type="button" aria-pressed={ultraOn} data-ultracode title={ultracodeToggle.description} onClick={() => onToggle(ultracodeToggle, !ultraOn)} className={cn(FOOT_SEGMENT, ultraOn ? FOOT_ON : FOOT_OFF)}>
+            <Icon icon={Workflow} size={12} className="shrink-0" />
+            <span className="truncate">{ultracodeToggle.label}</span>
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -445,13 +507,11 @@ function RailTip({ label, el }: { label: string; el: HTMLElement }) {
   );
 }
 
-function Rail({ items, selected, onSelect, onBrowse, onRight }: {
+function Rail({ items, selected, onSelect, onRight }: {
   items: { id: string; label: string; mark: ReactNode; disabled: boolean }[];
   selected: string;
-  /** a click: the agent's models, the search focused */
+  /** a click, or Enter or Space on the focused one: the agent's models, the search focused */
   onSelect: (id: string) => void;
-  /** ↑/↓ in the rail: the agent's models, the focus staying in the rail */
-  onBrowse: (id: string) => void;
   /** → from the rail (to the search) */
   onRight: () => void;
 }) {
@@ -476,12 +536,11 @@ function Rail({ items, selected, onSelect, onBrowse, onRight }: {
     if (e.key === 'ArrowRight') { e.preventDefault(); hide(); onRight(); return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
+    // ↑/↓ move the focus along the rail; the list is another agent's once that one is picked
     const open = items.filter((i) => !i.disabled);
-    const at = open.findIndex((i) => i.id === selected);
+    const at = open.findIndex((i) => i.id === ((e.target as HTMLElement).closest<HTMLElement>('[data-rail]')?.dataset.rail ?? selected));
     const next = open[(at + (e.key === 'ArrowDown' ? 1 : -1) + open.length) % open.length];
-    if (!next) return;
-    onBrowse(next.id);
-    box.current?.querySelector<HTMLElement>(`[data-rail="${CSS.escape(next.id)}"]`)?.focus();
+    if (next) box.current?.querySelector<HTMLElement>(`[data-rail="${CSS.escape(next.id)}"]`)?.focus();
   };
   return (
     <div role="toolbar" aria-orientation="vertical" aria-label={tr('agents.custom.agents')} data-model-picker-rail onKeyDown={onKey} className="w-11 shrink-0 overflow-hidden bg-[color-mix(in_srgb,var(--ab-fg)_3%,transparent)]">
@@ -545,7 +604,7 @@ function shownCapabilities(capabilities: ServerProviderModel['capabilities']): S
   if (!capabilities?.optionDescriptors || !select) return capabilities;
   return {
     ...capabilities,
-    optionDescriptors: capabilities.optionDescriptors.map((d) => (d.type === 'select' && d.id === select.id ? { ...d, options: d.options.map((o) => ({ ...o, label: effortText({ id: o.id, name: o.label }).name })) } : d)),
+    optionDescriptors: capabilities.optionDescriptors.map((d) => (d.type === 'select' && d.id === select.id ? { ...d, options: d.options.map((o) => ({ ...o, label: o.id === DEFAULT_VARIANT_CHOICE_ID ? t('agents.model.default') : effortText({ id: o.id, name: o.label }).name })) } : d)),
   };
 }
 
@@ -564,19 +623,44 @@ function agentServerModels(providerId: string, catalog: AgentCatalog | undefined
 }
 
 /**
- * The options of a model this picker keeps: its effort always, fast mode and the rest where the picker has somewhere
- * to keep them. An agent's own mode is the permission picker's.
+ * The options of a model this picker keeps: its effort always, an option that is a row of the agent's session (a
+ * context window: the model's id says it), fast mode and the rest where the picker has somewhere to keep them. An
+ * agent's own mode is the permission picker's.
  */
-function keptOptions(descriptors: ReadonlyArray<ProviderOptionDescriptor>, keep: { fast: boolean; fastToo: boolean; others: boolean }): ProviderOptionDescriptor[] {
+function keptOptions(descriptors: ReadonlyArray<ProviderOptionDescriptor>, keep: { fast: boolean; fastToo: boolean; others: boolean }, rows?: CatalogModel['optionModelIds']): ProviderOptionDescriptor[] {
   const reasoning = reasoningSelect(descriptors);
   const out = descriptors.filter((d) => {
-    if (d.id === reasoning?.id) return true;
+    if (d.id === reasoning?.id || rows?.[d.id]) return true;
     if (d.type === 'boolean' && FAST_MODE_OPTION_IDS.includes(d.id)) return keep.fast;
     return keep.others && d.role !== 'mode';
   });
   // the running agent offers fast mode for this model though its catalog names none
   if (keep.fast && keep.fastToo && !fastModeSwitch(out)) out.push({ id: 'fastMode', label: 'Fast mode', type: 'boolean' });
   return out;
+}
+
+/**
+ * Whether a model gets a fast switch though its options name none: its agent's catalog doesn't say what the model
+ * offers (a computer from before 2026-12-02), or the chat's running session offers one. Never the latter for a model
+ * of Claude Code's own catalog: the catalog says whether the model has a fast speed, and what a chat reports is of
+ * the model its session last ran.
+ */
+export function fastBesideOptions(providerId: string, modelId: string, said: { offered: boolean; told: boolean; running: boolean }): boolean {
+  if (!said.offered) return false;
+  if (!said.told) return true;
+  return said.running && !(providerBase(providerId) === 'claude-code' && claudeCatalogHasModel(modelId));
+}
+
+/**
+ * Where a key takes the list's highlight among `count` rows: one row on, wrapping at either end, or straight to an
+ * end. From no row (-1) the next is the first row and the previous the last.
+ */
+export function movedHighlight(at: number, to: 'next' | 'previous' | 'first' | 'last', count: number): number {
+  if (count <= 0) return -1;
+  if (to === 'first') return 0;
+  if (to === 'last') return count - 1;
+  if (to === 'next') return (at + 1) % count;
+  return at < 0 ? count - 1 : (at - 1 + count) % count;
 }
 
 /** a small text action inside the list (try again, refresh models) */
@@ -608,9 +692,13 @@ export function ModelPicker({
   providerId: string;
   /** '' is the agent's own default */
   modelId: string;
-  /** '' is the model's own default (a bot's, new bots'); picking the default level goes back to it */
+  /** '' is none of its own: the model runs at its default */
   effort: string;
-  onChange: (next: ModelPick) => void;
+  /**
+   * A pick. A model comes with its level (the one kept for that model, else ''). A pick that has to ask first (a chat
+   * moving to another agent) answers once it went through, and the panel comes back on the picked model's options.
+   */
+  onChange: (next: ModelPick) => void | Promise<boolean>;
   /** the thread's own lists for its agent (the composer): they stand in where its agent's catalog has nothing yet */
   models?: Option[];
   efforts?: Option[];
@@ -619,6 +707,7 @@ export function ModelPicker({
   /**
    * Fast mode applies though the model's options name none: the chat's running model offers it (the composer), or a
    * computer from before 2026-12-02 lists the model without its options and the agent has a fast mode (editor, Settings).
+   * See `fastBesideOptions`.
    */
   fastAvailable?: boolean;
   /** the model's other options as picked (Thinking off, …); absent: this picker keeps none (a group, new bots'), and shows none */
@@ -658,14 +747,24 @@ export function ModelPicker({
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<Omit<ModelPickerViewState, 'searchQuery'>>({ selectedInstanceId: active, expandedLegacyInstances: new Set(), expandedSubProviderKeys: new Set() });
   const [query, setQuery] = useState('');
-  const [activeRow, setActiveRow] = useState(0);
+  /** the row the search's keys act on, -1 for none */
+  const [activeRow, setActiveRow] = useState(-1);
+  /** the highlight is where the picker put it (the chosen model, a search's first match), not where a key or the pointer moved it */
+  const autoRow = useRef(true);
+  /** the row the pointer is over, -1 for none */
+  const hoveredRow = useRef(-1);
+  /** bumped to bring the highlighted row into view once it is drawn */
+  const [reveal, setReveal] = useState(0);
   const anchor = useRef<HTMLSpanElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const listBox = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const scrollToActive = useRef(false);
-  /** a model was just picked: its levels take the focus once the column shows them */
-  const focusLevels = useRef(false);
+  /** the model just picked: its levels take the focus once the column shows them */
+  const focusLevels = useRef<{ providerId: string; modelId: string } | null>(null);
+  /** the search lost the focus to another window, not to another part of the panel */
+  const leftWindow = useRef(false);
+  /** the last press was the pointer's, not a key's: a level it hands the focus to shows no focus mark */
+  const byPointer = useRef(false);
   const listId = useId();
   const favorites = useFavorites();
   const tab = view.selectedInstanceId;
@@ -746,20 +845,45 @@ export function ModelPicker({
   useEffect(() => { setHoverCard(null); }, [tab, query]);
 
   const focusSearch = () => window.requestAnimationFrame(() => search.current?.focus({ preventScroll: true }));
-  /** focus the chosen level, else the first, else the column's first row; false when the column has none */
-  const focusEffort = (): boolean => {
+  /** focus the checked level, else the first; `any`: else the column's first row. False when nothing took the focus. */
+  const focusEffort = (rows: 'levels' | 'any'): boolean => {
     const col = body.current?.querySelector('[data-model-picker-effort]');
-    const row = col?.querySelector<HTMLElement>('[data-effort-level][aria-checked="true"]') ?? col?.querySelector<HTMLElement>('[data-effort-level]') ?? col?.querySelector<HTMLElement>('[data-effort-row]');
-    row?.focus({ preventScroll: true });
+    const row = col?.querySelector<HTMLElement>('[data-effort-level][aria-checked="true"]') ?? col?.querySelector<HTMLElement>('[data-effort-level]') ?? (rows === 'any' ? col?.querySelector<HTMLElement>('[data-effort-row]') : null);
+    row?.focus({ preventScroll: true, ...(byPointer.current ? { focusVisible: false } : {}) });
+    row?.scrollIntoView({ block: 'nearest' });
     return !!row;
   };
   const focusRail = () => body.current?.querySelector<HTMLElement>('[data-model-picker-rail] [aria-pressed="true"]')?.focus();
+  /*
+   * Tab: the panel is drawn at the end of the page, and a stop right after the trigger stands for it. Tab from the
+   * trigger comes into the panel, and Tab past either end of the panel goes on to what follows the trigger (the panel
+   * closes then), or back to the trigger.
+   */
+  const guard = useRef<HTMLSpanElement>(null);
+  /** the stop is only a step on the focus's way out of the panel */
+  const passing = useRef(false);
+  const panelStops = (): HTMLElement[] => [...(body.current?.querySelectorAll<HTMLElement>('button, input, [tabindex]') ?? [])].filter((el) => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled && el.getClientRects().length > 0);
+  const onPanelKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
+    const stops = panelStops();
+    const end = e.shiftKey ? stops[0] : stops[stops.length - 1];
+    const at = document.activeElement;
+    if (!end || !at || (at !== end && !(end.compareDocumentPosition(at) & (e.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING)))) return;
+    // the key's own move then starts from the stop beside the trigger
+    passing.current = true;
+    guard.current?.focus();
+  };
 
   // it opens on the favourites when one can be picked, else on the current agent's models, the fold that holds the
   // current model open and the current model active
-  const toggle = () => {
-    focusLevels.current = false;
+  const toggle = (e: { detail: number; screenX: number; screenY: number }) => {
+    focusLevels.current = null;
     if (open) return setOpen(false);
+    // where the pointer is (a click; the keyboard's has no place), so that its first move over the list counts as one
+    pointerAt.current = e.detail > 0 ? { x: e.screenX, y: e.screenY } : null;
+    byPointer.current = e.detail > 0;
+    hoveredRow.current = -1;
+    leftWindow.current = false;
     const first = resolveModelPickerInitialState(pickerInput());
     setView(unset?.on ? { ...first, selectedInstanceId: active } : first);
     setQuery('');
@@ -768,48 +892,122 @@ export function ModelPicker({
     void refreshLimits('stale');
     setOpen(true);
   };
-  const showTab = (id: ModelPickerTab) => { setView((v) => ({ ...v, selectedInstanceId: id })); setQuery(''); };
   const selectTab = (id: ModelPickerTab) => {
-    showTab(id);
+    setView((v) => ({ ...v, selectedInstanceId: id }));
+    setQuery('');
     // a tap on a touch screen would raise its keyboard
     if (!window.matchMedia('(pointer: coarse)').matches) focusSearch();
   };
+  /*
+   * The highlight: the row the search's keys act on. With the search focused it starts on the chosen model (a search's
+   * first match), on no row where the list doesn't show that model. The pointer moves it to the row it is over and takes
+   * it away as it leaves that row for outside the list; the focus leaving the search takes it away too. From no row, ↓ is
+   * the first row and ↑ the last.
+   */
+  const placeHighlight = () => {
+    const i = document.activeElement !== search.current ? -1 : searching ? (rows.length ? 0 : -1) : rows.findIndex(isCurrent);
+    autoRow.current = true;
+    setActiveRow(i);
+    setReveal((n) => n + 1);
+  };
+  const dropHighlight = () => { autoRow.current = false; setActiveRow(-1); };
+  useEffect(() => {
+    if (open) placeHighlight();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- another list: another agent's, or a search's
+  }, [open, tab, query]);
   useEffect(() => {
     if (!open) return;
-    const i = rows.findIndex(isCurrent);
-    setActiveRow(i >= 0 && !searching ? i : 0);
-    scrollToActive.current = true;
+    hoveredRow.current = -1;
+    // models arriving (an agent's list being read) move the rows under a highlight nobody moved: it goes back to its row
+    if (autoRow.current) placeHighlight();
+    // a fold closing can leave the highlight past the end: it stays on the fold, the last row
+    else setActiveRow((a) => Math.min(a, rows.length - 1));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, tab, query, rows.length]);
-  useEffect(() => {
-    if (!scrollToActive.current) return;
-    scrollToActive.current = false;
-    listBox.current?.querySelector<HTMLElement>(`[data-row="${activeRow}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [activeRow, open, tab, rows.length]);
-  const moveActive = (by: number) => {
+  }, [rows.length]);
+  useLayoutEffect(() => {
+    const box = listBox.current;
+    if (!open || !box) return;
+    // with no highlight the chosen model's row is the one to see, else the top of the list
+    const at = activeRow >= 0 ? activeRow : searching ? -1 : rows.findIndex(isCurrent);
+    if (at <= 0) box.scrollTop = 0;
+    else if (at === rows.length - 1) box.scrollTop = box.scrollHeight;
+    else box.querySelector<HTMLElement>(`[data-row="${at}"]`)?.scrollIntoView({ block: 'nearest' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when asked: a highlight the pointer makes scrolls nothing
+  }, [reveal]);
+  const moveActive = (to: 'next' | 'previous' | 'first' | 'last') => {
     if (!rows.length) return;
-    scrollToActive.current = true;
-    setActiveRow((a) => (a + by + rows.length) % rows.length);
+    autoRow.current = false;
+    setActiveRow((a) => movedHighlight(a, to, rows.length));
+    setReveal((x) => x + 1);
+  };
+  /** where the pointer last was: the list scrolling under a resting pointer (the arrow keys do that) is no move of it */
+  const pointerAt = useRef<{ x: number; y: number } | null>(null);
+  const pointerMoved = (e: { screenX: number; screenY: number }): boolean => {
+    const was = pointerAt.current;
+    if (was?.x === e.screenX && was.y === e.screenY) return false;
+    pointerAt.current = { x: e.screenX, y: e.screenY };
+    return !!was;
+  };
+  const hoverRow = (i: number) => { hoveredRow.current = i; autoRow.current = false; setActiveRow(i); };
+  /** the pointer out of the list: the highlight goes with it, unless a key has moved it off the pointer's row since */
+  const leaveRows = () => {
+    const was = hoveredRow.current;
+    hoveredRow.current = -1;
+    if (was >= 0) setActiveRow((a) => (a === was ? -1 : a));
   };
 
   /* the chosen model's options and what is picked of them */
   const driver = entryOf(providerId)?.driverKind ?? agentInstanceEntries([{ builtin: false, enabled: true, installed: true, authStatus: 'unknown' as const, ...agent }], () => [])[0]!.driverKind;
   /** the options of one of the chosen agent's models as this picker keeps them, with a pick laid over them */
-  const traitsOf = (model: ServerProviderModel, pick: { effort?: string; fast?: boolean | undefined; modelOptions?: readonly ProviderOptionSelection[] | undefined }, running: boolean): TraitsSelectionInput => {
-    const told = catalogs[providerId]?.models.find((m) => m.id === model.slug)?.capabilities !== undefined;
-    const descriptors = keptOptions(model.capabilities?.optionDescriptors ?? [], { fast: fast !== undefined, fastToo: fastAvailable && (context === 'thread' ? running : !told), others: modelOptions !== undefined });
+  const traitsOf = (model: ServerProviderModel, pick: { modelId?: string; effort?: string; fast?: boolean | undefined; modelOptions?: readonly ProviderOptionSelection[] | undefined }, running: boolean): TraitsSelectionInput => {
+    const listed = catalogs[providerId]?.models.find((m) => m.id === model.slug);
+    const told = listed?.capabilities !== undefined;
+    const descriptors = keptOptions(model.capabilities?.optionDescriptors ?? [], { fast: fast !== undefined, fastToo: fastBesideOptions(providerId, model.slug, { offered: fastAvailable, told, running: context === 'thread' && running }), others: modelOptions !== undefined }, listed?.optionModelIds);
+    // a running chat on a model that can't say what it runs at, with no level picked, reports its agent's own default:
+    // that is what the chat runs at, and no level to check
+    const reasoning = reasoningSelect(descriptors);
+    const reports = context === 'thread' && running && reasoning?.id === 'variant' && pick.effort === AGENT_DEFAULT_EFFORT && !reasoning.options.some((o) => o.id === AGENT_DEFAULT_EFFORT || o.id === DEFAULT_VARIANT_CHOICE_ID);
     return {
       provider: driver,
       instanceId: active,
       models: [{ ...model, capabilities: { ...model.capabilities, optionDescriptors: descriptors } }],
       model: model.slug,
-      modelOptions: pickSelections(descriptors, pick),
+      // an option that is a row of the agent's session stands at the choice whose row the chat is on
+      modelOptions: pickSelections(descriptors, { ...pick, modelOptions: [...(pick.modelOptions ?? []), ...rowSelections(listed, pick.modelId)] }),
+      ...(reports ? { reportedModelSelection: { instanceId: active, model: model.slug, options: [{ id: 'variant', value: AGENT_DEFAULT_EFFORT }] } } : {}),
     };
   };
-  const traits = chosen ? traitsOf(chosen, { effort, fast, modelOptions }, true) : null;
+  const traits = chosen ? traitsOf(chosen, { modelId, effort, fast, modelOptions }, true) : null;
+  /** the chosen model as its agent's catalog lists it */
+  const chosenListed = chosen ? catalogs[providerId]?.models.find((m) => m.id === chosen.slug) : undefined;
+  /** what is picked for the chosen model is the model's own from then on */
+  const keepForChosen = (pick: KeptPick) => { if (chosen) rememberPick(providerId, chosen.slug, pick); };
   const display = traits ? describeComposerEffort(traits, 'label', resolve) : null;
+  /** A pick among the chosen model's options: its level, a row of its agent's session (a context window), else one of its other options. */
+  const pickOption = (descriptor: SelectDescriptor, value: string) => {
+    const row = optionRowId(chosenListed, descriptor.id, value);
+    if (row) { keepForChosen({ row }); return void onChange({ modelId: row }); }
+    if (descriptor.id !== reasoningSelect(traits?.models[0]?.capabilities?.optionDescriptors)?.id) {
+      keepForChosen({ options: withModelOption(modelOptions, descriptor.id, value) });
+      return void onChange({ option: { id: descriptor.id, value } });
+    }
+    // the choice that sends no level is none of the model's own
+    const level = value === DEFAULT_VARIANT_CHOICE_ID ? '' : value;
+    keepForChosen({ effort: level });
+    void onChange({ effort: level });
+  };
+  const toggleOption = (descriptor: BooleanDescriptor, value: boolean) => {
+    if (FAST_MODE_OPTION_IDS.includes(descriptor.id)) { keepForChosen({ fast: value }); return void onChange({ fast: value }); }
+    keepForChosen({ options: withModelOption(modelOptions, descriptor.id, value) });
+    void onChange({ option: { id: descriptor.id, value } });
+  };
 
-  /** Pick a row: a fold opens or closes, a model becomes the chosen one. The panel stays open on a model's options when it has any. */
+  /**
+   * Pick a row: a fold opens or closes, a model becomes the chosen one. A pick never closes the panel: the picked
+   * model's levels take the focus when it has any, else the search keeps it. The model comes with its own options
+   * (the level, speed, switches and context window kept for it, else its defaults), and the model it replaces keeps
+   * the ones it had.
+   */
   const choose = (r: Row) => {
     if (r.kind === 'unset') { setOpen(false); if (!unset?.on) unset?.onReset(); return; }
     if (r.kind === 'legacy') { setView((v) => ({ ...v, expandedLegacyInstances: toggleModelPickerSection(v.expandedLegacyInstances, r.instanceId) })); return; }
@@ -819,19 +1017,51 @@ export function ModelPicker({
     const mid = r.kind === 'model' ? r.model.slug : '';
     const otherAgent = pid !== providerId;
     // from "no pick" to a pick: the agent and model both, even on the agent shown
-    if (unset?.on || otherAgent) onChange({ providerId: pid, modelId: mid });
-    else if (r.kind === 'model' ? mid !== listModel : !!modelId) onChange({ modelId: mid });
-    // a chat moving to another agent asks first; a model with nothing to choose is done
-    const picked = otherAgent ? undefined : findProviderModel(activeModels, mid) ?? (mid ? undefined : activeModels[0]);
-    if ((otherAgent && context === 'thread') || (!otherAgent && !(picked && getTraitsSelection(traitsOf(picked, {}, false)).hasAnyControls))) { setOpen(false); return; }
-    // the column shows the picked model's options once it is the chosen one: the focus goes to them then
-    if (isCurrent(r)) window.requestAnimationFrame(() => { if (!focusEffort()) focusSearch(); });
-    else focusLevels.current = true;
+    const both = !!unset?.on || otherAgent;
+    if (both || (r.kind === 'model' ? mid !== listModel : !!modelId)) {
+      const models = otherAgent ? agentServerModels(pid, catalogs[pid]) : activeModels;
+      const model = findProviderModel(models, mid) ?? (mid ? undefined : models[0]);
+      const listed = catalogs[pid]?.models.find((m) => m.id === model?.slug);
+      const kept = rememberedPick(pid, model, listed?.optionModelIds);
+      // the model being left keeps what it has
+      if (chosen && !unset?.on) {
+        const row = Object.values(chosenListed?.optionModelIds ?? {}).flatMap((byChoice) => Object.values(byChoice)).find((id) => id.toLowerCase() === modelId.toLowerCase());
+        keepForChosen({
+          effort: reasoningSelect(chosen.capabilities?.optionDescriptors)?.options.some((o) => o.id === effort) ? effort : '',
+          ...(fast !== undefined ? { fast } : {}), ...(modelOptions !== undefined ? { options: [...modelOptions] } : {}), ...(row ? { row } : {}),
+        });
+      }
+      const next: ModelPick = {
+        // the row the model runs by: the one kept for it, else the one its defaults name (its own id for most)
+        modelId: mid && listed ? kept.row ?? startRowId(listed) : mid,
+        effort: kept.effort,
+        ...(fast !== undefined ? { fast: kept.fast } : {}),
+        ...(modelOptions !== undefined ? { modelOptions: kept.options } : {}),
+      };
+      const asked = onChange(both ? { providerId: pid, ...next } : next);
+      // a pick that asks first gives way to its question, and the panel comes back once it went through
+      if (asked) {
+        setOpen(false);
+        void asked.then((went) => {
+          if (!went) return;
+          focusLevels.current = { providerId: pid, modelId: mid };
+          setOpen(true);
+        });
+        return;
+      }
+    }
+    // the column shows the picked model's options once it is the chosen one: its levels take the focus then
+    if (isCurrent(r)) window.requestAnimationFrame(() => { if (!focusEffort('levels')) focusSearch(); });
+    else focusLevels.current = { providerId: pid, modelId: mid };
   };
   useEffect(() => {
-    if (!open || !focusLevels.current) return;
-    focusLevels.current = false;
-    window.requestAnimationFrame(() => { if (!focusEffort()) focusSearch(); });
+    const want = focusLevels.current;
+    if (!open || !want || want.providerId !== providerId) return;
+    // the picked model is the chosen one now, by whichever of its ids
+    if (want.modelId ? (findProviderModel(activeModels, want.modelId)?.slug ?? want.modelId) !== (chosen?.slug ?? modelId) : !!modelId) return;
+    focusLevels.current = null;
+    window.requestAnimationFrame(() => { if (!focusEffort('levels')) focusSearch(); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the chosen model is these two
   }, [open, providerId, modelId, unset?.on]);
 
   /* the rail: the favourites, then every agent; one that can't run is greyed (the chat's own stays open) */
@@ -846,6 +1076,18 @@ export function ModelPicker({
       selectableUnavailableInstanceIds: new Set([...(list?.selectableUnavailableInstanceIds ?? []), active]),
     }));
   };
+
+  useEffect(() => {
+    if (!open) return;
+    const pointer = () => { byPointer.current = true; };
+    const key = () => { byPointer.current = false; };
+    // the focus gone on to another part of the page (Tab past either end of the panel): the panel closes behind it
+    const focusIn = (e: FocusEvent) => { const to = e.target as Node; if (!body.current?.contains(to) && !anchor.current?.contains(to)) setOpen(false); };
+    window.addEventListener('mousedown', pointer, true);
+    window.addEventListener('keydown', key, true);
+    window.addEventListener('focusin', focusIn);
+    return () => { window.removeEventListener('mousedown', pointer, true); window.removeEventListener('keydown', key, true); window.removeEventListener('focusin', focusIn); };
+  }, [open]);
 
   // ⌘1…⌘9 pick a model and ⌘⇧↑/↓ move between agents while the panel is open (ahead of the app's ⌘n bot shortcuts)
   const latest = useRef({ rows, choose, stepTab });
@@ -871,15 +1113,16 @@ export function ModelPicker({
   const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return;
     const plain = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
-    if (e.key === 'ArrowDown') { e.preventDefault(); moveActive(1); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); moveActive(-1); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveActive('next'); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); moveActive('previous'); }
+    else if (plain && (e.key === 'Home' || e.key === 'End')) { e.preventDefault(); moveActive(e.key === 'Home' ? 'first' : 'last'); }
     else if (e.key === 'Enter') { e.preventDefault(); const r = rows[activeRow]; if (r) choose(r); }
     else if (plain && e.key === 'ArrowLeft' && !query) { e.preventDefault(); focusRail(); }
     else if (plain && e.key === 'ArrowRight' && e.currentTarget.selectionStart === query.length) {
       // → at the end of the search goes to the options. They are the chosen model's, so a highlighted model is picked first.
       const r = rows[activeRow];
       if (r && (r.kind === 'model' || r.kind === 'default') && !isCurrent(r)) { e.preventDefault(); choose(r); }
-      else if (focusEffort()) e.preventDefault();
+      else if (focusEffort('any')) e.preventDefault();
     }
   };
 
@@ -897,14 +1140,17 @@ export function ModelPicker({
   const chosenName = chosen ? getTriggerDisplayModelName(chosen, driver) : '';
   const modelName = modelId || !withDefault ? chosenName || giftModelName(agent) || (modelId ? modelDisplayName(modelId) : '') : tr('agents.model.default');
   const suffix = display?.suffix;
-  const effortLine = [suffix?.word ?? '', suffix?.fast ? tr('agents.model.fastShort') : '', suffix?.ultracode ? traits?.models[0]?.capabilities?.optionDescriptors?.find((d) => d.id === 'ultracode')?.label ?? 'Ultracode' : ''].filter(Boolean).join(' · ');
+  // the level in a word: a chat no level was picked for says "Default" once its agent reports that, and a model whose own level can't be told says so until one is picked
+  // ("Default", no model picked, names no model to say that of)
+  const levelWord = suffix?.word === AGENT_DEFAULT_EFFORT ? tr('agents.model.default') : suffix?.word === 'Unknown' ? (modelId || !withDefault ? tr('agents.model.unknown') : '') : suffix?.word ?? '';
+  const ultracodeName = suffix?.ultracode ? traits?.models[0]?.capabilities?.optionDescriptors?.find((d) => d.id === 'ultracode')?.label ?? 'Ultracode' : '';
   const prof = profileLabel(agent, providers);
   // what's left for this model, only when it matters: "· 18% left" in amber at 20% or under, "· back in 47m" in red
   const curLimits = modelId || context === 'thread' ? limitsForModel(limitsOf(providerId), { id: chosen?.slug || modelId || 'default', name: chosen?.name ?? modelName, description: catalogs[providerId]?.models.find((m) => m.id === chosen?.slug)?.description }, now) : undefined;
   const limitSuffix = curLimits && curLimits.tone !== 'ok' ? (curLimits.tone === 'out' ? modelLimitText(curLimits, now).replace(/^Back/, 'back').replace(/^Used/, 'used') : curLimits.tone === 'extra' ? tr('agents.model.extraUsage') : tr('agents.model.left', { percent: curLimits.left })) : '';
-  // When room runs short only the profile's name gives way (it truncates, and a narrow chat hides it, then the context
-  // size and the effort); the model's name never shrinks: it is what the trigger is for. A very long custom model id is
-  // the one exception, capped so it can't push everything else out.
+  // When room runs short the profile's name gives way first (it truncates, and a narrow chat hides it), then the
+  // context size. The model's name and its level stay: they are what the trigger is for (the side panel's row lets the
+  // name truncate before the level goes). A very long custom model id is capped so it can't push everything else out.
   const content: ReactNode = unset?.on ? (
     <>
       <span className="shrink-0 text-fg">{unset.label}</span>
@@ -915,13 +1161,22 @@ export function ModelPicker({
       <AgentGlyph agent={agent} size={variant === 'chrome' ? 14 : 15} className="shrink-0" />
       {prof ? <span className={cn('max-w-[10rem] min-w-0 truncate text-muted', variant === 'chrome' && '@max-[34rem]:hidden')}>{prof}</span> : null}
       {modelName ? <span className={cn('max-w-[16rem] shrink-0 truncate', variant === 'chrome' ? 'text-fg' : modelId ? 'text-fg' : 'text-fg-2')}>{modelName}</span> : null}
-      {effortLine ? <span className={cn('shrink-0 text-muted', variant === 'chrome' && '@max-[24rem]:hidden')}>{effortLine}</span> : null}
-      {contextSize ? <span className={cn('shrink-0 text-muted opacity-80', variant === 'chrome' && '@max-[30rem]:hidden')}>({formatTokens(contextSize)})</span> : null}
+      {levelWord || suffix?.fast || ultracodeName || suffix?.contextWindow ? (
+        // the level in a word, then a bolt for the fast speed, a mark for Ultracode, and the context window where the model has a choice of it
+        <span data-model-trigger-level className={cn('flex shrink-0 items-center gap-1.5 text-muted', variant === 'chrome' && '@max-[12rem]:hidden')}>
+          {levelWord ? <span>{levelWord}</span> : null}
+          {suffix?.fast ? <span role="img" aria-label={tr('agents.model.fastShort')} title={tr('agents.model.fastShort')} data-model-trigger-fast className="inline-flex"><Icon icon={Zap} size={12} className="[&_path]:fill-current" /></span> : null}
+          {ultracodeName ? <span role="img" aria-label={ultracodeName} title={ultracodeName} data-model-trigger-ultracode className="inline-flex"><Icon icon={Workflow} size={12} /></span> : null}
+          {suffix?.contextWindow ? <span data-model-trigger-window>{suffix.contextWindow}</span> : null}
+        </span>
+      ) : null}
+      {/* a model with a choice of context window says the one picked; the chat's own report would only repeat it */}
+      {contextSize && !suffix?.contextWindow ? <span className={cn('shrink-0 text-muted opacity-80', variant === 'chrome' && '@max-[30rem]:hidden')}>({formatTokens(contextSize)})</span> : null}
       {limitSuffix && curLimits ? <span className={cn('shrink-0', TONE_TEXT[curLimits.tone])}>· {limitSuffix}</span> : null}
       <Icon icon={ChevronDown} size={variant === 'chrome' ? 12 : 14} className={cn('shrink-0 text-muted', variant === 'chrome' ? 'ms-0.5 opacity-70' : 'ms-auto')} />
     </>
   );
-  const fullTitle = [agentTitle(agent, providers), chosen && (modelId || !withDefault) ? getDisplayModelName(chosen) : modelName, effortLine, contextSize ? `(${formatTokens(contextSize)})` : '', curLimits ? modelLimitText(curLimits, now).replace(/^(\d+)%$/, (_, n: string) => tr('agents.model.left', { percent: n })) : ''].filter(Boolean).join(' · ');
+  const fullTitle = [agentTitle(agent, providers), chosen && (modelId || !withDefault) ? getDisplayModelName(chosen) : modelName, [levelWord, suffix?.fast ? tr('agents.model.fastShort') : '', ultracodeName, suffix?.contextWindow ?? ''].filter(Boolean).join(' · '), contextSize ? `(${formatTokens(contextSize)})` : '', curLimits ? modelLimitText(curLimits, now).replace(/^(\d+)%$/, (_, n: string) => tr('agents.model.left', { percent: n })) : ''].filter(Boolean).join(' · ');
 
   const railItems = [
     { id: 'favorites', label: tr('agents.model.favourites'), disabled: false, mark: <Icon icon={Star} size={17} className={cn(tab === 'favorites' ? 'text-accent' : 'text-fg-2', '[&_path]:fill-current')} /> },
@@ -952,11 +1207,26 @@ export function ModelPicker({
         >
           {content}
         </button>
+        {open ? (
+          <span
+            ref={guard}
+            tabIndex={0}
+            data-model-picker-guard
+            className="sr-only"
+            onFocus={(e) => {
+              if (passing.current) { passing.current = false; return; }
+              const stops = panelStops();
+              // from the trigger into the panel's start; from what follows the trigger (⇧Tab) into its end
+              (e.relatedTarget === e.currentTarget.previousElementSibling ? stops[0] : stops[stops.length - 1])?.focus();
+            }}
+          />
+        ) : null}
       </span>
       <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} side={side} align={align} label={label} className="squircle rounded-card">
         {/* one fixed height, whatever the agent, the search or the options: the panel never jumps under the pointer */}
-        <div ref={body} data-model-picker className="flex h-[346px] max-h-[calc(100vh-16px)] w-[520px] max-w-[calc(100vw-16px)] min-w-0">
-          {showRail ? <Rail items={railItems} selected={tab} onSelect={(id) => selectTab(id as ModelPickerTab)} onBrowse={(id) => showTab(id as ModelPickerTab)} onRight={focusSearch} /> : null}
+        <div ref={body} data-model-picker onKeyDown={onPanelKey} className="flex h-[346px] max-h-[calc(100vh-16px)] w-[520px] max-w-[calc(100vw-16px)] min-w-0 flex-col">
+         <div className="flex min-h-0 min-w-0 flex-1">
+          {showRail ? <Rail items={railItems} selected={tab} onSelect={(id) => selectTab(id as ModelPickerTab)} onRight={focusSearch} /> : null}
 
           <div className={cn('flex min-w-0 flex-1 flex-col', showRail && 'border-s border-[color-mix(in_srgb,var(--ab-fg)_8%,transparent)]')}>
             <div className="shrink-0 px-3 pt-2">
@@ -968,6 +1238,8 @@ export function ModelPicker({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={onSearchKey}
+                  onFocus={() => { if (leftWindow.current) leftWindow.current = false; else placeHighlight(); }}
+                  onBlur={() => { if (document.hasFocus()) dropHighlight(); else leftWindow.current = true; }}
                   placeholder={tr('agents.model.search')}
                   aria-label={tr('agents.custom.searchModels')}
                   role="combobox"
@@ -993,20 +1265,28 @@ export function ModelPicker({
               </div>
             </div>
 
-            <div ref={listBox} id={listId} role="listbox" aria-label={tr('agents.custom.models')} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1.5 pt-2 pb-1.5">
+            <div ref={listBox} id={listId} role="listbox" aria-label={tr('agents.custom.models')} onMouseLeave={leaveRows} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1.5 pt-2 pb-1.5">
               {rows.map((r, i) => {
                 const rowProps = {
                   id: `${listId}-${i}`,
                   'data-row': i,
                   role: 'option',
-                  onClick: () => choose(r),
+                  // a press on a row moves no focus: the search keeps it, or the picked model's levels take it
+                  onMouseDown: (e: { preventDefault: () => void }) => e.preventDefault(),
+                  onClick: () => {
+                    // the pressed row is the highlighted one, whether the pointer moved onto it or the list moved under it
+                    hoverRow(i);
+                    choose(r);
+                    // a fold: the rows under the pointer are others now, and it has not moved onto one
+                    if (r.kind === 'legacy' || r.kind === 'subProvider') { hoveredRow.current = -1; dropHighlight(); }
+                  },
                 } as const;
                 const rowClass = cn('group/row squircle flex h-8 shrink-0 cursor-default items-center gap-2 rounded-control pe-1 ps-2 text-copy', ROW_PRESS, i === activeRow && ROW_ON);
                 // a fold: an agent's older models ("Show more"), or one of its backends
                 if (r.kind === 'legacy' || r.kind === 'subProvider') {
                   const name = r.kind === 'legacy' ? (r.isExpanded ? tr('chat.turn.showLess') : tr('apps.view.more')) : r.name;
                   return (
-                    <div key={r.key} {...rowProps} aria-selected={false} aria-expanded={r.isExpanded} data-model-picker-fold={r.kind} title={r.kind === 'subProvider' ? r.unavailableReason : undefined} onMouseEnter={() => setActiveRow(i)} className={rowClass}>
+                    <div key={r.key} {...rowProps} aria-selected={false} aria-expanded={r.isExpanded} data-model-picker-fold={r.kind} title={r.kind === 'subProvider' ? r.unavailableReason : undefined} onMouseMove={(e) => { if (pointerMoved(e)) hoverRow(i); }} className={rowClass}>
                       <Icon icon={r.isExpanded ? ChevronDown : ChevronRight} size={13} className="shrink-0 text-muted" />
                       <span className={cn('min-w-0 flex-1 truncate text-fg-2', r.kind === 'subProvider' && r.unavailableReason && 'opacity-60')}>{name}</span>
                       {r.kind === 'subProvider' ? <span className="shrink-0 pe-1.5 text-note text-muted">{r.modelCount}</span> : null}
@@ -1028,7 +1308,8 @@ export function ModelPicker({
                     aria-selected={cur}
                     aria-disabled={(r.kind === 'model' && !!r.disabledReason) || undefined}
                     title={r.kind === 'model' ? r.disabledReason ?? undefined : undefined}
-                    onMouseEnter={(e) => { setActiveRow(i); armHover(r, e.currentTarget); }}
+                    onMouseEnter={(e) => armHover(r, e.currentTarget)}
+                    onMouseMove={(e) => { if (pointerMoved(e)) hoverRow(i); }}
                     onMouseLeave={() => { cancelHover(); setHoverCard((h) => (h?.key === r.key ? null : h)); }}
                     className={rowClass}
                   >
@@ -1052,15 +1333,14 @@ export function ModelPicker({
                     {r.kind === 'model' ? (
                       <button
                         type="button"
-                        tabIndex={-1}
                         aria-label={fav ? tr('agents.model.unfav', { name }) : tr('agents.model.fav', { name })}
                         aria-pressed={fav}
                         onClick={(e) => { e.stopPropagation(); toggleFavorite(r.model.instanceId, r.model.slug); }}
                         className={cn(
-                          'ab-pill flex size-6 shrink-0 items-center justify-center rounded-md outline-none hover:text-fg',
-                          // a favourite's star stays (filled), others show on the row's hover; in Favourites every star is hover-only
+                          'ab-pill flex size-6 shrink-0 items-center justify-center rounded-md outline-none hover:text-fg focus-visible:shadow-[0_0_0_2px_var(--ab-ring)]',
+                          // a favourite's star stays (filled), others show on the row's hover or under the keyboard's focus; in Favourites every star is hover-only
                           fav ? 'text-attention' : 'text-muted',
-                          (!fav || r.favoriteStarOnHover) && (i === activeRow ? 'opacity-100' : 'opacity-0 group-hover/row:opacity-100'),
+                          (!fav || r.favoriteStarOnHover) && (i === activeRow ? 'opacity-100' : 'opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100'),
                         )}
                       >
                         <Icon icon={Star} size={13} className={fav ? '[&_path]:fill-current' : undefined} />
@@ -1098,14 +1378,14 @@ export function ModelPicker({
           <OptionsColumn
             traits={traits}
             modelName={unset?.on ? '' : modelName}
-            onSelect={(descriptor, value) => {
-              if (descriptor.id !== reasoningSelect(traits?.models[0]?.capabilities?.optionDescriptors)?.id) return onChange({ option: { id: descriptor.id, value } });
-              // the default level: a bot and new bots go back to none of their own, a running chat is set to it
-              onChange({ effort: withDefault && descriptor.options.find((o) => o.isDefault)?.id === value ? '' : value });
-            }}
-            onToggle={(descriptor, value) => onChange(FAST_MODE_OPTION_IDS.includes(descriptor.id) ? { fast: value } : { option: { id: descriptor.id, value } })}
-            onLeave={focusSearch}
+            reading={!!chosen && chosen.capabilities == null && !!activeCatalog?.refreshing}
+            onSelect={pickOption}
+            onToggle={toggleOption}
+            // at once: the next key is the search's
+            onLeave={() => search.current?.focus({ preventScroll: true })}
           />
+         </div>
+          <OptionsFooter traits={traits} onSelect={pickOption} onToggle={toggleOption} />
         </div>
 
         {/* the windows that count the hovered model */}

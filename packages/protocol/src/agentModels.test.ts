@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { APPUBOT_AI_PROVIDER_ID, agentModels, findCatalogModel, modelRoute, reasoningSelect, type AgentSessionRow, type CatalogModel } from './index';
+import { APPUBOT_AI_PROVIDER_ID, agentModels, findCatalogModel, modelRoute, optionRowId, reasoningSelect, rowSelections, startRowId, type AgentSessionRow, type CatalogModel } from './index';
 
 const lv = (...ids: string[]) => ids.map((id) => ({ id, name: id.charAt(0).toUpperCase() + id.slice(1) }));
 const levels = (m: CatalogModel | undefined) => reasoningSelect(m?.capabilities?.optionDescriptors)?.options.map((o) => o.id + (o.isDefault ? '*' : '')) ?? [];
@@ -37,8 +37,53 @@ describe("Claude Code's models", () => {
     expect(switches(byId(models, 'claude-haiku-4-5'))).toEqual(['thinking']);
     expect(switches(byId(models, 'claude-opus-5-5'))).toEqual(['ultracode', 'fastMode']);
     expect(switches(byId(models, 'claude-sonnet-5-5'))).toEqual(['ultracode']);
-    // the context window is the session row's own, never an option
-    expect(models.flatMap((m) => m.capabilities?.optionDescriptors ?? []).some((d) => d.id === 'contextWindow')).toBe(false);
+  });
+
+  const windowOf = (m: CatalogModel | undefined) => {
+    const d = m?.capabilities?.optionDescriptors?.find((x) => x.id === 'contextWindow');
+    return d?.type === 'select' ? d.options.map((o) => o.label + (o.isDefault ? '*' : '')) : undefined;
+  };
+
+  it('gives Opus 4.6 and Sonnet 4.6 a Context Window choice whose choices are the rows a session lists them by', () => {
+    const rows = [...CLAUDE_ROWS, { id: 'claude-opus-4-6[1m]', name: 'Opus 4.6 (1M)' }, { id: 'claude-sonnet-4-6[1m]', name: 'Sonnet 4.6 (1M)' }];
+    const { models, routes } = agentModels({ providerId: 'claude-code', rows, startModelId: 'default' });
+    // one model for the two rows
+    expect(models.map((m) => m.id)).toEqual(['opus', 'sonnet', 'claude-fable-5-2[1m]', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-4-6', 'haiku', 'claude-haiku-4-5']);
+    expect(Object.keys(routes)).not.toContain('claude-opus-4-6');
+    const opus = byId(models, 'claude-opus-4-6')!;
+    const sonnet = byId(models, 'claude-sonnet-4-6')!;
+    expect(windowOf(opus)).toEqual(['200k', '1M*']);
+    expect(windowOf(sonnet)).toEqual(['200k*', '1M']);
+    expect(opus.optionModelIds).toEqual({ contextWindow: { '200k': 'claude-opus-4-6', '1m': 'claude-opus-4-6[1m]' } });
+    expect(sonnet.optionModelIds).toEqual({ contextWindow: { '200k': 'claude-sonnet-4-6', '1m': 'claude-sonnet-4-6[1m]' } });
+    // no other model has the choice, and a chat on the wider row is still that model
+    expect(models.filter((m) => windowOf(m)).map((m) => m.id)).toEqual(['claude-opus-4-6', 'claude-sonnet-4-6']);
+    expect(findCatalogModel(models, 'claude-opus-4-6[1m]')?.id).toBe('claude-opus-4-6');
+    // the row a pick of a choice runs, the choice a row stands for, and the row a fresh pick of the model starts on
+    expect(optionRowId(opus, 'contextWindow', '1m')).toBe('claude-opus-4-6[1m]');
+    expect(optionRowId(opus, 'effort', 'high')).toBeUndefined();
+    expect(rowSelections(opus, 'claude-opus-4-6[1m]')).toEqual([{ id: 'contextWindow', value: '1m' }]);
+    expect(rowSelections(opus, 'claude-opus-4-6')).toEqual([{ id: 'contextWindow', value: '200k' }]);
+    expect(rowSelections(opus, 'opus-4.6')).toEqual([{ id: 'contextWindow', value: '200k' }]);
+    expect(rowSelections(byId(models, 'opus'), 'opus')).toEqual([]);
+    expect(startRowId(opus)).toBe('claude-opus-4-6[1m]');
+    expect(startRowId(sonnet)).toBe('claude-sonnet-4-6');
+    expect(startRowId(byId(models, 'opus')!)).toBe('opus');
+  });
+
+  it('offers no Context Window where the session lists no row for the wider one', () => {
+    // a session from before the rows were handed to it, or an account that can't run them
+    const { models } = agentModels({ providerId: 'claude-code', rows: CLAUDE_ROWS, startModelId: 'default' });
+    expect(models.filter((m) => windowOf(m))).toEqual([]);
+    expect(models.some((m) => m.optionModelIds)).toBe(false);
+    const half = agentModels({ providerId: 'claude-code', rows: [...CLAUDE_ROWS, { id: 'claude-opus-4-6[1m]', name: 'Opus 4.6 (1M)' }] }).models;
+    expect(half.filter((m) => windowOf(m)).map((m) => m.id)).toEqual(['claude-opus-4-6']);
+  });
+
+  it('offers the Context Window before any session is read, by the catalog\'s own ids', () => {
+    const { models } = agentModels({ providerId: 'claude-code', rows: [] });
+    expect(windowOf(byId(models, 'claude-opus-4-6'))).toEqual(['200k', '1M*']);
+    expect(byId(models, 'claude-sonnet-4-6')!.optionModelIds).toEqual({ contextWindow: { '200k': 'claude-sonnet-4-6', '1m': 'claude-sonnet-4-6[1m]' } });
   });
 
   it('says the levels again for apps that read only those, without the level a prompt asks for', () => {
@@ -133,6 +178,14 @@ describe("AppuBot AI's models", () => {
     expect(models.length).toBeGreaterThan(0);
     expect(models.every((m) => /sonnet|haiku/.test(m.id))).toBe(true);
   });
+
+  it('offers no Context Window: the credit pays for a model at its own window', () => {
+    for (const listed of [[], [...rows, { id: 'claude-sonnet-4-6[1m]', name: 'Sonnet 4.6 (1M)' }]]) {
+      const { models } = agentModels({ providerId: APPUBOT_AI_PROVIDER_ID, rows: listed });
+      expect(models.flatMap((m) => m.capabilities?.optionDescriptors ?? []).some((d) => d.id === 'contextWindow')).toBe(false);
+      expect(models.some((m) => m.optionModelIds)).toBe(false);
+    }
+  });
 });
 
 describe("Codex's models", () => {
@@ -197,7 +250,7 @@ describe("any other agent's models", () => {
     const style = { id: 'style', label: 'Style', type: 'select' as const, options: [{ id: 'brief', label: 'Brief' }, { id: 'full', label: 'Full' }], currentValue: 'brief' };
     const mode = { id: '_appubot/session-mode', label: 'Mode', type: 'select' as const, role: 'mode' as const, options: [{ id: 'ask', label: 'Ask' }], currentValue: 'ask' };
     const thought = { id: 'thought_level', label: 'Thinking', type: 'select' as const, role: 'reasoning' as const, options: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }], currentValue: 'low' };
-    const { models } = agentModels({ providerId: 'opencode', rows: [{ id: 'a/one', name: 'One', efforts: lv('low', 'high'), options: [mode, thought, style] }, { id: 'a/two', name: 'Two', options: [mode, thought] }, { id: 'a/three', name: 'Three', efforts: [], options: [style] }] });
+    const { models } = agentModels({ providerId: 'some-agent', rows: [{ id: 'a/one', name: 'One', efforts: lv('low', 'high'), options: [mode, thought, style] }, { id: 'a/two', name: 'Two', options: [mode, thought] }, { id: 'a/three', name: 'Three', efforts: [], options: [style] }] });
     // the levels read for it are its one reasoning option; what else it states follows
     expect(models[0]!.capabilities?.optionDescriptors?.map((d) => d.id)).toEqual(['effort', 'style']);
     // nothing read yet: what it states stands, its levels among it

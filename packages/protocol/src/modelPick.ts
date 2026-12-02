@@ -6,7 +6,7 @@
  * options (Thinking, …) are `modelOptions`. Together they are one list of selections over the model's options.
  */
 import { FAST_MODE_OPTION_IDS } from './agentModels';
-import { reasoningSelect } from './modelCatalog';
+import { reasoningSelect, type CatalogModel } from './modelCatalog';
 import { compileClaudeModelSelection } from './model/claudeModelOptions';
 import type { BooleanProviderOptionDescriptor, ProviderOptionDescriptor, ProviderOptionSelection } from './model/contracts';
 import { createModelSelection, getProviderOptionDescriptors } from './model/options';
@@ -49,6 +49,35 @@ export function pickedDescriptors(descriptors: ReadonlyArray<ProviderOptionDescr
 /** `modelOptions` with one option set: the level and fast mode are not kept there. */
 export function withModelOption(modelOptions: ReadonlyArray<ProviderOptionSelection> | undefined, id: string, value: string | boolean): ProviderOptionSelection[] {
   return [...(modelOptions ?? []).filter((selection) => selection.id !== id), { id, value }];
+}
+
+/**
+ * The row of its agent's session a model runs by at a choice of one of its options, where the option is such rows
+ * (`CatalogModel.optionModelIds`: a context window); undefined for any other option.
+ */
+export function optionRowId(model: Pick<CatalogModel, 'optionModelIds'> | undefined, optionId: string, value: string): string | undefined {
+  return model?.optionModelIds?.[optionId]?.[value];
+}
+
+/** What a model's row options stand at for the id a chat or bot is on: the choice whose row that is, else the one of the model's own id. */
+export function rowSelections(model: Pick<CatalogModel, 'id' | 'optionModelIds'> | undefined, modelId: string | undefined): ProviderOptionSelection[] {
+  const out: ProviderOptionSelection[] = [];
+  for (const [optionId, rows] of Object.entries(model?.optionModelIds ?? {})) {
+    const choiceOf = (id: string | undefined) => (id ? Object.keys(rows).find((choice) => rows[choice]!.toLowerCase() === id.toLowerCase()) : undefined);
+    const value = choiceOf(modelId) ?? choiceOf(model!.id);
+    if (value) out.push({ id: optionId, value });
+  }
+  return out;
+}
+
+/** The row a fresh pick of a model runs by: its row options at their defaults (Opus 4.6 at its 1M window), else the model's own id. */
+export function startRowId(model: Pick<CatalogModel, 'id' | 'optionModelIds' | 'capabilities'>): string {
+  for (const [optionId, rows] of Object.entries(model.optionModelIds ?? {})) {
+    const descriptor = model.capabilities?.optionDescriptors?.find((candidate) => candidate.id === optionId);
+    const value = descriptor?.type === 'select' ? descriptor.options.find((option) => option.isDefault)?.id : undefined;
+    if (value && rows[value]) return rows[value];
+  }
+  return model.id;
 }
 
 export interface ClaudePickStart {

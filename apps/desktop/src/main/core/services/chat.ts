@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { AGENT_DEFAULT_EFFORT, applyDelta, claudePickStart, computerUseSupported, currentChat, effortSteps, fastModeSwitch, hasPermissionModes, reasoningSelect, withModelOption, freeModelsToTry, isFreeAgent, isRetiredModel, learntRetiredModels, nextFreeModel, noteRetiredModel, providerBase, retiredModelError, messagePreview, newId, setPart, threadActiveAt, ToolKind, type Bot, type Message, type MethodParams, type Part, type ClaudePickStart, type PermissionRequest, type Thread } from '@appubot/protocol';
+import { AGENT_DEFAULT_EFFORT, DEFAULT_VARIANT_CHOICE_ID, applyDelta, claudePickStart, optionRowId, computerUseSupported, currentChat, effortSteps, fastModeSwitch, hasPermissionModes, reasoningSelect, withModelOption, freeModelsToTry, isFreeAgent, isRetiredModel, learntRetiredModels, nextFreeModel, noteRetiredModel, providerBase, retiredModelError, messagePreview, newId, setPart, threadActiveAt, ToolKind, type Bot, type Message, type MethodParams, type Part, type ClaudePickStart, type PermissionRequest, type Thread } from '@appubot/protocol';
 import { AGENT_IMAGE_TYPES, FollowUpsStream, IMAGE_FIT_DIM, IMAGE_MAX_BASE64, IMAGE_SOURCE_MAX, cloudStateText, conversationPreface, fitPlan, fitsAgent, imageSize, isNothingNewRun, parseCleanup, parseMemoryChanges, providerLogin, reactionBack, splitFollowUps, withoutNoReply } from '@appubot/chat-core';
 import { elicitationContent } from '@appubot/agent-runtime';
 import type { ElicitationAnswer, ElicitationAsk, PermissionAsk, PromptBlock, RuntimeHooks, SessionInfo, TurnOp } from '@appubot/agent-runtime';
@@ -1941,8 +1941,10 @@ export class ChatService {
   /**
    * The thread's reasoning effort; a session that isn't running starts with its bot's `effort` (see `openSession`).
    * Empty is the model's own default: the agent's `default` level where it has one, else the model's default level.
+   * The pickers' "Default" choice of a model whose own level can't be told is the same: no level of the model's is sent.
    */
-  async setEffort(threadId: string, picked: string): Promise<Thread> {
+  async setEffort(threadId: string, asked: string): Promise<Thread> {
+    const picked = asked === DEFAULT_VARIANT_CHOICE_ID ? '' : asked;
     const thread = this.ctx.s.threads.require(threadId);
     const descriptors = this.modelOptions(thread)?.capabilities?.optionDescriptors ?? [];
     const ownDefault = thread.efforts.some((e) => e.id === AGENT_DEFAULT_EFFORT) ? AGENT_DEFAULT_EFFORT : undefined;
@@ -1975,20 +1977,24 @@ export class ChatService {
   }
 
   /**
-   * One of the model's other options (Thinking, …). Its level and fast mode go the way they always do. Claude Code
-   * reads the rest from the settings its session starts with, so a running one starts again, resuming the
-   * conversation, before its next turn (`ensureSession` compares what it started with); any other agent's session
-   * takes it as one of its own options.
+   * One of the model's other options (Thinking, …). Its level and fast mode go the way they always do, and an option
+   * that is a row of the agent's session (a context window) moves the chat to that row. Claude Code reads the rest
+   * from the settings its session starts with, so a running one starts again, resuming the conversation, before its
+   * next turn (`ensureSession` compares what it started with); any other agent's session takes it as one of its own
+   * options.
    */
   async setOption(threadId: string, optionId: string, value: string | boolean): Promise<{ thread: Thread; kind: 'effort' | 'fast' | 'other' }> {
     const thread = this.ctx.s.threads.require(threadId);
-    const descriptors = this.modelOptions(thread)?.capabilities?.optionDescriptors ?? [];
+    const model = this.modelOptions(thread);
+    const descriptors = model?.capabilities?.optionDescriptors ?? [];
     if (typeof value === 'string' && reasoningSelect(descriptors)?.id === optionId) return { thread: await this.setEffort(threadId, value), kind: 'effort' };
     if (typeof value === 'boolean' && fastModeSwitch(descriptors)?.id === optionId) return { thread: await this.setFast(threadId, value), kind: 'fast' };
     const descriptor = descriptors.find((d) => d.id === optionId);
     if (!descriptor || (descriptor.type === 'boolean' ? typeof value !== 'boolean' : !descriptor.options.some((o) => o.id === value))) {
       throw new RpcError('invalid_params', `This model has no such option: ${optionId}`);
     }
+    const row = typeof value === 'string' ? optionRowId(model, optionId, value) : undefined;
+    if (row) return { thread: await this.setModel(threadId, row), kind: 'other' };
     const next = this.ctx.s.threads.update(threadId, { modelOptions: withModelOption(thread.modelOptions, optionId, value) });
     // any agent but Claude Code is told now where its chat is running; a pick it refuses stays for its next start
     const sid = this.liveSession(threadId);

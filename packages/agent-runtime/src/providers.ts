@@ -313,8 +313,9 @@ export async function providerRuntimeEnv(spec: ProviderSpec, baseEnv: NodeJS.Pro
  */
 export function providerSessionMeta(spec: ProviderSpec, sessionSettings?: Record<string, boolean>): Record<string, unknown> | undefined {
   if (providerBase(spec.id) !== 'claude-code') return undefined;
-  // AppuBot AI (the launch bonus) pays for Sonnet and Haiku only: the older Fable and Opus rows aren't added
-  const settings = spec.id === APPUBOT_AI_PROVIDER_ID ? claudeSessionSettings(creditModelAllowed) : claudeSessionSettings();
+  // AppuBot AI (the launch bonus) pays for Sonnet and Haiku only, each at its own context window: the older Fable and
+  // Opus rows aren't added, nor a model's row for a wider window
+  const settings = spec.id === APPUBOT_AI_PROVIDER_ID ? claudeSessionSettings((model) => creditModelAllowed(model) && !model.endsWith(']')) : claudeSessionSettings();
   return { claudeCode: { options: { settings: { ...sessionSettings, ...settings } } } };
 }
 

@@ -5,8 +5,9 @@
  * are called, and which one a chat starts on.
  *
  * What OpenCode sends: ids `opencode/<slug>` with names `opencode/<Name>` (`opencode/Big Pickle`,
- * `opencode/MiMo-V2.6-Flash Free`). A model the free tier covers has a name ending in "Free", or is one of the few
- * free ones named without it (`FREE_WITHOUT_MARK`). Anything else under `opencode/` is OpenCode's paid catalog.
+ * `opencode/MiMo-V2.6-Flash Free`; from OpenCode 2.4 `OpenCode / Big Pickle`). A model the free tier covers has a
+ * name ending in "Free", or is one of the few free ones named without it (`FREE_WITHOUT_MARK`). Anything else under
+ * `opencode/` is OpenCode's paid catalog.
  */
 import { providerBase } from './util';
 
@@ -20,6 +21,8 @@ export const FREE_MODELS_NOTE = 'No account needed';
 export const FREE_AGENT_DESCRIPTION = 'Free models with no account, plus the model providers you sign in to.';
 
 const PREFIX = 'opencode/';
+/** OpenCode's own prefix on a model's name: `opencode/`, and `OpenCode / ` from OpenCode 2.4 */
+const OWN_NAME_PREFIX = /^opencode\s*\/\s*/i;
 /** free models whose name carries no "Free" */
 const FREE_WITHOUT_MARK: ReadonlySet<string> = new Set(['opencode/big-pickle']);
 
@@ -96,12 +99,19 @@ const freeById = (key: string, name?: string): boolean => FREE_WITHOUT_MARK.has(
 export function freeModelName(id: string, name?: string): string {
   const given = (name ?? '').trim();
   let text = given && given !== id ? given : id.replace(/^[^/]+\//, '').replace(/-free$/i, '').split('-').map((w) => (w ? w[0]!.toUpperCase() + w.slice(1) : w)).join(' ');
-  if (text.toLowerCase().startsWith(PREFIX)) text = text.slice(PREFIX.length);
+  text = text.replace(OWN_NAME_PREFIX, '');
   return text.replace(/\s*\(free\)$/i, '').replace(/\s+free$/i, '').trim() || id;
 }
 
 /** how a free model's name ends in every list ("Big Pickle (Free)") */
 export const FREE_MARK = ' (Free)';
+
+/** A free model's name as OpenCode itself has it ("DeepSeek V4.1 Flash Free", "Big Pickle"), from the name the lists show. */
+export function openCodeOwnName(id: string, name: string): string {
+  if (!name.endsWith(FREE_MARK)) return name;
+  const bare = name.slice(0, -FREE_MARK.length);
+  return FREE_WITHOUT_MARK.has(id.trim().toLowerCase()) ? bare : `${bare} Free`;
+}
 
 /**
  * An OpenCode model list as people read it: its own models lose the `opencode/` in their names, the ones that cost

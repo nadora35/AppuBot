@@ -3,7 +3,7 @@
  * model does offer them: right after a model switch (the agent sends the new model's levels in a config update a
  * moment after answering the switch) or before its agent has reported them. Then the levels any other chat (or this
  * one, earlier) last reported for the same agent and model stand in, so the picker keeps its slider instead of
- * "Set by the model". A model that has never reported any (Haiku has none) still shows none.
+ * "No effort levels". A model that has never reported any (Haiku has none) still shows none.
  */
 import { catalogEffortSteps, effortSteps, type EffortSteps, type Thread } from '@appubot/protocol';
 import { en, t, type MessageKey } from './i18n';
