@@ -41,6 +41,8 @@
 /* Chat text is set in the system's own face (SF Pro on a Mac) rather than the app's Geist, as messaging apps set it;
    code keeps its mono face */
 .chat-markdown { font-family: var(--font-chat); }
+/* the composer uses the chat's face and size too; the rest of the app keeps its own */
+.chat-composer textarea { font-family: var(--font-chat); font-size: var(--ab-chat-size); }
 /* a small badge arriving: a fade from 98%. Menus, popovers, tooltips and dialogs don't use it: they open and close in
    one frame */
 @keyframes pop-in { from { opacity: 0; transform: scale(.98); } to { opacity: 1; transform: none; } }
@@ -53,7 +55,7 @@
 /* Windows and Linux: the system's window buttons sit over the window's top-right corner (titleBarOverlay in
    electron/window.ts); --wco-right is their width, which the header under them keeps clear. 0 on macOS, whose
    traffic lights are at the top left. Outside Electron (browser preview) the fallback is Windows' 3 × 46px. */
-:root { --wco-right: 0px; }
+:root { --wco-right: 0px; --ab-chat-size: 15px; }
 html[data-platform="win32"], html[data-platform="linux"] {
   --wco-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)));
 }
@@ -251,7 +253,7 @@ html[dir='rtl'] [data-rtl-mirror] { scale: -1 1; }
 /* ---------- markdown ---------- */
 /* Chat markdown. Adapted from Synara (MIT; see THIRD_PARTY_NOTICES.md). Owned by the chat feature (features/chat/Markdown.tsx). */
 /* the transcript's type: 14px at 1.6 (Rare UI's answer text, 15/28, at desktop density), medium-weight bold without synthesis */
-.chat-markdown { min-width: 0; overflow-wrap: anywhere; word-break: break-word; font-size: 14px; line-height: 1.6; letter-spacing: -0.005em; color: var(--ab-fg); }
+.chat-markdown { min-width: 0; overflow-wrap: anywhere; word-break: break-word; font-size: var(--ab-chat-size); line-height: 1.6; letter-spacing: -0.005em; color: var(--ab-fg); }
 .chat-markdown strong, .chat-markdown b { font-weight: 500; font-synthesis: none; }
 .chat-markdown > :first-child { margin-top: 0; }
 .chat-markdown > :last-child { margin-bottom: 0; }
@@ -311,7 +313,7 @@ html[dir='rtl'] [data-rtl-mirror] { scale: -1 1; }
 .chat-markdown table { width: 100%; border-collapse: collapse; }
 .chat-markdown th, .chat-markdown td { border: 1px solid var(--ab-border); padding: .35rem .45rem; text-align: start; }
 /* sent messages: tighter blocks, code steps off the bubble tint */
-.chat-markdown--user { font-size: 14px; line-height: 1.6; }
+.chat-markdown--user { font-size: var(--ab-chat-size); line-height: 1.6; }
 .chat-markdown--user :is(p, ul, ol, blockquote, pre, .chat-markdown-table) { margin: .45rem 0; }
 /* the rule above ties the base first/last-child reset on specificity and comes later, so restate it: the bubble's
    own padding is the only space around its text */
@@ -322,15 +324,15 @@ html[dir='rtl'] [data-rtl-mirror] { scale: -1 1; }
 .chat-markdown--user blockquote:not([data-github-alert]) { border-inline-start: 0; border-radius: var(--radius-control-lg); padding: .35rem .7rem; background: color-mix(in srgb, var(--ab-fg) 9%, transparent); }
 /* A text message's type, in either bubble: 15px, a reply's prose on a 22px line and your own words on 20, a touch of
    tracking (Geist sits tight at this size), blocks 10px apart; code keeps its own size and spacing. */
-:is(.chat-bubble-reply, .chat-bubble-sent) .chat-markdown { font-size: 15px; line-height: 22px; letter-spacing: .01em; }
+:is(.chat-bubble-reply, .chat-bubble-sent) .chat-markdown { font-size: var(--ab-chat-size); line-height: 1.47; letter-spacing: .01em; }
 /* a reply holding a table or a code block may run wider than a bubble of words (58% of the column, AgentTurn.tsx) */
 .chat-bubble-reply:has(.chat-markdown-table, .chat-markdown-codeblock) { max-width: 88%; }
-.chat-bubble-sent .chat-markdown { line-height: 20px; }
+.chat-bubble-sent .chat-markdown { line-height: 1.35; }
 :is(.chat-bubble-reply, .chat-bubble-sent) .chat-markdown :is(p, ul, ol, blockquote, pre, .chat-markdown-table, .chat-markdown-codeblock) { margin: 10px 0; }
 :is(.chat-bubble-reply, .chat-bubble-sent) .chat-markdown > :first-child { margin-top: 0; }
 :is(.chat-bubble-reply, .chat-bubble-sent) .chat-markdown > :last-child { margin-bottom: 0; }
 :is(.chat-bubble-reply, .chat-bubble-sent) .chat-markdown li + li { margin-top: 2px; }
-:is(.chat-bubble-reply, .chat-bubble-sent) .chat-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 18px 0 0; font-size: 15px; line-height: 22px; }
+:is(.chat-bubble-reply, .chat-bubble-sent) .chat-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 18px 0 0; font-size: var(--ab-chat-size); line-height: 1.47; }
 /* The hairline: a filled control (the raised buttons, the chat's name chip, secondary buttons, the composer's +)
    carries a 1px edge a step lighter than its fill in the dark, a step darker in the light (in the dark,
    fill #242424 edged #303030), drawn inside the box so nothing moves. Chat bubbles, the bot's and yours, have

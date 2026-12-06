@@ -39,6 +39,19 @@ const THEME_KEY = 'appubot:app-theme';
 const BACKGROUND_KEY = 'appubot:background';
 const PALETTE_CSS_KEY = 'appubot:palette-css';
 const SHAPE_KEY = 'appubot:shape';
+const CHAT_FONT_KEY = 'appubot:chat-font';
+const CHAT_SIZE_KEY = 'appubot:chat-size';
+/** Faces offered for chat messages and the composer; `system` keeps the chat's own stack. */
+export type ChatFont = 'system' | 'geist' | 'mono';
+export const CHAT_FONTS: readonly ChatFont[] = ['system', 'geist', 'mono'];
+const CHAT_FONT_STACKS: Record<ChatFont, string> = {
+  system: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, "Geist Variable", "Noto Sans Devanagari", sans-serif',
+  geist: '"Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Noto Sans Devanagari", system-ui, sans-serif',
+  mono: '"JetBrains Mono Variable", "JetBrains Mono", "SF Mono", SFMono-Regular, Menlo, monospace',
+};
+export const CHAT_SIZE_MIN = 12;
+export const CHAT_SIZE_MAX = 22;
+export const CHAT_SIZE_DEFAULT = 15;
 const CHAT_BACKGROUND_KEY = 'appubot:chat-background';
 const CHAT_BACKGROUND_DIM_KEY = 'appubot:chat-background-dim';
 const CHAT_BACKGROUND_DITHER_KEY = 'appubot:chat-background-dither';
@@ -91,6 +104,9 @@ export interface Appearance {
   theme: AppTheme;
   /** pills and circles, or squircles (Settings › Appearance › Buttons) */
   shape: ControlShape;
+  /** the face and size of chat messages and the composer only, not the app's chrome */
+  chatFont: ChatFont;
+  chatSize: number;
   /** behind the chat pane: 'none' unless picked */
   chatBackground: ChatBackground;
   /** how much the page's colour lies over it, DIM_MIN..DIM_MAX */
@@ -100,7 +116,7 @@ export interface Appearance {
 }
 
 function read(): Appearance {
-  const prefs: Appearance = { opacity: null, reduceTransparency: true, solid: null, math: true, sendKey: 'enter', clock: 'auto', animatedBackground: true, tooltips: false, workTrail: false, theme: DEFAULT_THEME, shape: DEFAULT_SHAPE, chatBackground: 'none', chatBackgroundDim: DIM_DEFAULT, chatBackgroundDither: false };
+  const prefs: Appearance = { opacity: null, reduceTransparency: true, solid: null, math: true, sendKey: 'enter', clock: 'auto', animatedBackground: true, tooltips: false, workTrail: false, theme: DEFAULT_THEME, shape: DEFAULT_SHAPE, chatFont: 'system', chatSize: CHAT_SIZE_DEFAULT, chatBackground: 'none', chatBackgroundDim: DIM_DEFAULT, chatBackgroundDither: false };
   try {
     const num = (key: string, min: number, max: number): number | null => {
       const raw = localStorage.getItem(key);
@@ -124,6 +140,10 @@ function read(): Appearance {
     const look = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('look');
     if (APP_THEMES.includes(look as AppTheme)) prefs.theme = look as AppTheme;
     if (localStorage.getItem(SHAPE_KEY) === 'squircle') prefs.shape = 'squircle';
+    const chatFont = localStorage.getItem(CHAT_FONT_KEY);
+    if (CHAT_FONTS.includes(chatFont as ChatFont)) prefs.chatFont = chatFont as ChatFont;
+    const chatSize = num(CHAT_SIZE_KEY, CHAT_SIZE_MIN, CHAT_SIZE_MAX);
+    if (chatSize !== null) prefs.chatSize = chatSize;
     // ?shape=round|squircle: for this page only (the mocks and screenshots)
     const shape = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('shape');
     if (shape === 'round' || shape === 'squircle') prefs.shape = shape;
@@ -194,6 +214,9 @@ function apply(): void {
   else html.style.setProperty('--ab-solid-boost', String((current.solid - SOLID_DEFAULT) / SOLID_DEFAULT));
   html.dataset.theme = current.theme;
   html.dataset.shape = current.shape;
+  if (current.chatFont === 'system') html.style.removeProperty('--font-chat');
+  else html.style.setProperty('--font-chat', CHAT_FONT_STACKS[current.chatFont]);
+  html.style.setProperty('--ab-chat-size', `${current.chatSize}px`);
   setClockStyle(current.clock);
   // remember what the platform chose so turning the switch back off restores it
   if (platformGlass === undefined) platformGlass = html.dataset.glass ?? (IS_MAC ? 'on' : 'off');
@@ -217,6 +240,8 @@ function update(patch: Partial<Appearance>): void {
     keep(CLOCK_KEY, current.clock === 'auto' ? null : current.clock);
     keep(THEME_KEY, current.theme === DEFAULT_THEME ? null : current.theme);
     keep(SHAPE_KEY, current.shape === DEFAULT_SHAPE ? null : current.shape);
+    keep(CHAT_FONT_KEY, current.chatFont === 'system' ? null : current.chatFont);
+    keep(CHAT_SIZE_KEY, current.chatSize === CHAT_SIZE_DEFAULT ? null : String(current.chatSize));
     keep(CHAT_BACKGROUND_KEY, current.chatBackground === 'none' ? null : current.chatBackground);
     keep(CHAT_BACKGROUND_DIM_KEY, current.chatBackgroundDim === DIM_DEFAULT ? null : String(current.chatBackgroundDim));
     keep(CHAT_BACKGROUND_DITHER_KEY, current.chatBackgroundDither ? '1' : null);
@@ -239,6 +264,8 @@ export const appearance = {
   setClock(c: ClockStyle): void { update({ clock: c }); },
   setTheme(theme: AppTheme): void { update({ theme }); },
   setShape(shape: ControlShape): void { update({ shape }); },
+  setChatFont(chatFont: ChatFont): void { update({ chatFont }); },
+  setChatSize(px: number): void { update({ chatSize: Math.min(CHAT_SIZE_MAX, Math.max(CHAT_SIZE_MIN, Math.round(px))) }); },
   setChatBackground(chatBackground: ChatBackground): void { update({ chatBackground }); },
   setChatBackgroundDim(v: number): void { update({ chatBackgroundDim: Math.min(DIM_MAX, Math.max(DIM_MIN, Math.round(v))) }); },
   setChatBackgroundDither(on: boolean): void { update({ chatBackgroundDither: on }); },

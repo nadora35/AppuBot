@@ -8,7 +8,7 @@ import { DEFAULT_PALETTE, PALETTES, isBuiltInPalette, paletteOf, type Palette, t
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Button, Icon, Switch, cn } from '../../../components/ui';
 import { ImageIcon, X } from '../../../components/ui/icons';
-import { GLASS_DEFAULT, GLASS_MAX, GLASS_MIN, SOLID_DEFAULT, appearance, useAppearancePrefs } from '../../../lib/appearance';
+import { CHAT_FONTS, CHAT_SIZE_MAX, CHAT_SIZE_MIN, GLASS_DEFAULT, GLASS_MAX, GLASS_MIN, SOLID_DEFAULT, appearance, useAppearancePrefs } from '../../../lib/appearance';
 import { IS_MAC, shortcut } from '../../../lib/platform';
 import { useStore } from '../../../lib/store';
 import { useIsDark } from '../../../lib/theme';
@@ -306,6 +306,18 @@ export function AppearanceSection() {
             label={chatShowsTitle()} options={shows} value={prefs.workTrail ? 'everything' : 'answers'}
             onChange={(v) => appearance.setWorkTrail(v === 'everything')}
           />
+        </SettingRow>
+        <SettingRow title={t('appearance.chatFont')} description={t('appearance.chatFont.desc')}>
+          <SettingsSegmented
+            label={t('appearance.chatFont')}
+            options={CHAT_FONTS.map((value) => ({ value, label: value === 'system' ? t('appearance.chatFont.default') : value === 'geist' ? 'Geist' : 'JetBrains Mono' }))}
+            value={prefs.chatFont}
+            onChange={(v) => appearance.setChatFont(v)}
+          />
+        </SettingRow>
+        <SettingRow title={t('appearance.chatSize')} description={t('appearance.chatSize.desc')}>
+          <Slider label={t('appearance.chatSize')} min={CHAT_SIZE_MIN} max={CHAT_SIZE_MAX} value={prefs.chatSize} onChange={(v) => appearance.setChatSize(v)} />
+          <span className="w-9 text-end text-copy leading-snug tabular-nums text-muted">{prefs.chatSize}px</span>
         </SettingRow>
         <SettingRow title={mathTitle()} description={t('appearance.math.desc')}>
           <Switch label={mathTitle()} checked={prefs.math} onChange={(v) => appearance.setMath(v)} />
